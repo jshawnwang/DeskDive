@@ -1021,7 +1021,10 @@ async fn display(
         Ok(obs) => obs,
         // Named refusals (e.g. workspace scope) are already reported as
         // checks above; doctor must still print the full report.
-        Err(_) => return Ok(()),
+        Err(error) => {
+            report.check(DoctorCheckDesktop, false, error.to_string(), DISPLAY_FIX);
+            return Ok(());
+        }
     };
     x11_image(report, xwayland, &obs.frame);
     for m in &obs.monitors {
