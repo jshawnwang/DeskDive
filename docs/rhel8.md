@@ -47,6 +47,13 @@ statically linked (CI asserts no `INTERP` segment and no `DT_NEEDED`).
 - **musl DNS/NSS**: static musl uses its own resolver, not glibc NSS.
   Internal hostname resolution (for example names only resolvable through
   site-specific NSS modules) is UNVERIFIED.
+- **LDAP/SSSD accounts**: an account absent from `/etc/passwd` cannot be
+  resolved through NSS by a static musl binary (`getpwuid_r` fails). The
+  binary falls back to `$HOME` when it is absolute, exists, is a
+  directory, and is owned by the effective user; that home is treated
+  as environment-derived (redirected trust), never as account-database
+  verified. If `$HOME` is missing or invalid, startup fails with an
+  error naming both the account lookup and the fallback rejection.
 - Real RHEL 8 desktop behaviour is UNVERIFIED: screen capture, input
   injection, HUD overlay, tray, and AT-SPI on an actual RHEL 8 X11
   session have not been tested yet.

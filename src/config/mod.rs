@@ -114,18 +114,33 @@ pub fn load(path: Option<&Path>) -> Result<(LoadedConfig, ConfigOriginTrust), Mo
     if let Some(path) = path {
         return Ok((LoadedConfig::read(path)?, ConfigOriginTrust::ExplicitPath));
     }
-    let account = private_fs::account_home()
-        .map_err(|_| invalid("Cannot resolve the account home directory"))?;
-    load_default(std::env::home_dir().as_deref(), &account)
+    let (account, source) = private_fs::account_home_with_source().map_err(|error| {
+        invalid(&format!(
+            "Cannot resolve the account home directory: {error}"
+        ))
+    })?;
+    load_default(
+        std::env::home_dir().as_deref(),
+        &account,
+        source == private_fs::AccountHomeSource::HomeEnvironment,
+    )
 }
 
 fn load_default(
     home: Option<&Path>,
     account: &Path,
+    account_from_env: bool,
 ) -> Result<(LoadedConfig, ConfigOriginTrust), ModelError> {
-    let (home, origin) = match home {
-        Some(home) if home != account => (home, ConfigOriginTrust::RedirectedDefault),
-        _ => (account, ConfigOriginTrust::AccountDefault),
+    // An environment-derived account home (LDAP/SSSD fallback) must not
+    // silently upgrade to account-database trust just because $HOME and
+    // the resolved home are the same path.
+    let (home, origin) = if account_from_env {
+        (account, ConfigOriginTrust::RedirectedDefault)
+    } else {
+        match home {
+            Some(home) if home != account => (home, ConfigOriginTrust::RedirectedDefault),
+            _ => (account, ConfigOriginTrust::AccountDefault),
+        }
     };
     let dir = config_dir(home);
     private_fs::reject_link(&home.join(".config")).map_err(read_error)?;

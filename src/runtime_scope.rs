@@ -74,7 +74,9 @@ impl RuntimePaths {
                 Ok(Self::for_root(root, RuntimeScope::current()))
             })
             .as_ref()
-            .map_err(|error| error.kind().into())
+            // Preserve the named failure (e.g. account home lookup),
+            // not just its kind: a bare "input/output error" is undebuggable.
+            .map_err(|error| io::Error::new(error.kind(), error.to_string()))
     }
 
     /// Resolve without creating anything. All screens of one server share

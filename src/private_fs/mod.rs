@@ -42,15 +42,25 @@ fn account_home_dir() -> io::Result<PathBuf> {
             continue;
         }
         if status != 0 {
-            return Err(io::Error::from_raw_os_error(status));
+            let raw = io::Error::from_raw_os_error(status);
+            return Err(io::Error::new(
+                raw.kind(),
+                format!("getpwuid_r failed for euid {uid}: {raw}"),
+            ));
         }
         if result.is_null() {
-            return Err(io::ErrorKind::NotFound.into());
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("no passwd entry for euid {uid} (LDAP/SSSD account?)"),
+            ));
         }
         // SAFETY: a non-null result on success points to the initialized entry.
         let dir = unsafe { (*result).pw_dir };
         if dir.is_null() {
-            return Err(io::ErrorKind::InvalidData.into());
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("passwd entry for euid {uid} has no home directory"),
+            ));
         }
         // SAFETY: pw_dir is NUL-terminated in buf and may contain non-UTF-8 bytes.
         let bytes = unsafe { CStr::from_ptr(dir) }.to_bytes();
@@ -58,15 +68,93 @@ fn account_home_dir() -> io::Result<PathBuf> {
     }
 }
 
+/// Where the account home came from. Callers that assign trust based on
+/// the home directory must not treat an environment-derived home as
+/// account-database verified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AccountHomeSource {
+    AccountDatabase,
+    // Only constructed by the Unix $HOME fallback.
+    #[cfg_attr(windows, allow(dead_code))]
+    HomeEnvironment,
+}
+
 pub(crate) fn account_home() -> io::Result<PathBuf> {
+    Ok(account_home_with_source()?.0)
+}
+
+pub(crate) fn account_home_with_source() -> io::Result<(PathBuf, AccountHomeSource)> {
     #[cfg(unix)]
-    let home = account_home_dir()?;
-    #[cfg(windows)]
-    let home = windows::account_home_dir()?;
-    if !home.is_absolute() {
-        return Err(io::ErrorKind::InvalidData.into());
+    {
+        // Static musl binaries cannot resolve LDAP/SSSD accounts through
+        // NSS, so getpwuid_r fails for accounts absent from /etc/passwd.
+        // Fall back to $HOME (validated) instead of dying before startup.
+        resolve_account_home(account_home_dir(), std::env::home_dir())
     }
-    Ok(home)
+    #[cfg(windows)]
+    {
+        let home = windows::account_home_dir()?;
+        if !home.is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "account home directory is not absolute",
+            ));
+        }
+        Ok((home, AccountHomeSource::AccountDatabase))
+    }
+}
+
+#[cfg(unix)]
+fn resolve_account_home(
+    primary: io::Result<PathBuf>,
+    env_home: Option<PathBuf>,
+) -> io::Result<(PathBuf, AccountHomeSource)> {
+    let primary_error = match primary {
+        Ok(home) if home.is_absolute() => {
+            return Ok((home, AccountHomeSource::AccountDatabase));
+        }
+        Ok(home) => io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("passwd home directory is not absolute: {}", home.display()),
+        ),
+        Err(error) => error,
+    };
+    let fallback = |reason: String| {
+        io::Error::new(
+            primary_error.kind(),
+            format!("account home lookup failed ({primary_error}); $HOME fallback {reason}"),
+        )
+    };
+    let Some(home) = env_home else {
+        return Err(fallback("unavailable: $HOME is not set".into()));
+    };
+    if !home.is_absolute() {
+        return Err(fallback(format!(
+            "rejected: $HOME is not absolute: {}",
+            home.display()
+        )));
+    }
+    let meta = reject_link(&home)
+        .map_err(|error| fallback(format!("rejected: cannot stat {}: {error}", home.display())))?
+        .ok_or_else(|| {
+            fallback(format!(
+                "rejected: $HOME does not exist: {}",
+                home.display()
+            ))
+        })?;
+    if !meta.is_dir() {
+        return Err(fallback(format!(
+            "rejected: $HOME is not a directory: {}",
+            home.display()
+        )));
+    }
+    require_owner(&meta).map_err(|_| {
+        fallback(format!(
+            "rejected: $HOME is not owned by the effective user: {}",
+            home.display()
+        ))
+    })?;
+    Ok((home, AccountHomeSource::HomeEnvironment))
 }
 
 pub(crate) fn reject_link(path: &Path) -> io::Result<Option<fs::Metadata>> {
@@ -234,6 +322,59 @@ mod tests {
     #[test]
     fn account_home_is_absolute() -> io::Result<()> {
         assert!(account_home()?.is_absolute());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn home_env_fallback_when_account_lookup_fails() -> io::Result<()> {
+        // Simulate an LDAP/SSSD account absent from /etc/passwd: the
+        // account-database lookup fails (musl getpwuid_r EIO) and a
+        // validated $HOME must take over, labelled as environment-derived.
+        let home = tempfile::tempdir()?;
+        let primary = Err(io::Error::other(
+            "getpwuid_r failed for euid 424242: input/output error",
+        ));
+        let (resolved, source) = resolve_account_home(primary, Some(home.path().to_path_buf()))?;
+        assert_eq!(resolved, home.path());
+        assert_eq!(source, AccountHomeSource::HomeEnvironment);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn home_env_fallback_rejects_unusable_home_with_named_error() {
+        for env_home in [None, Some(PathBuf::from("relative/home"))] {
+            let primary = Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no passwd entry for euid 424242 (LDAP/SSSD account?)",
+            ));
+            let error = resolve_account_home(primary, env_home).unwrap_err();
+            let message = error.to_string();
+            assert!(message.contains("account home lookup failed"), "{message}");
+            assert!(message.contains("$HOME fallback"), "{message}");
+        }
+        // A missing directory is rejected, not silently created/trusted.
+        let primary = Err(io::Error::new(io::ErrorKind::NotFound, "no passwd entry"));
+        let error = resolve_account_home(
+            primary,
+            Some(PathBuf::from("/nonexistent-deskdive-home-424242")),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("does not exist"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn account_database_home_wins_over_env() -> io::Result<()> {
+        let account = tempfile::tempdir()?;
+        let env = tempfile::tempdir()?;
+        let (resolved, source) = resolve_account_home(
+            Ok(account.path().to_path_buf()),
+            Some(env.path().to_path_buf()),
+        )?;
+        assert_eq!(resolved, account.path());
+        assert_eq!(source, AccountHomeSource::AccountDatabase);
         Ok(())
     }
 
