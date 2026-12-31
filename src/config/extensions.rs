@@ -230,7 +230,7 @@ mod tests {
     fn account_default_requires_a_valid_source_when_present() {
         let home = tempfile::tempdir().unwrap();
         let load = || {
-            load_default(Some(home.path()), home.path())
+            load_default(Some(home.path()), home.path(), false)
                 .map(|(loaded, origin)| (loaded.app, origin))
         };
         assert_eq!(
@@ -252,13 +252,22 @@ mod tests {
         assert!(load().is_err());
     }
 
+    #[test]
+    fn env_fallback_home_does_not_upgrade_trust() {
+        // LDAP/SSSD fallback: $HOME == resolved home, but the source is
+        // the environment, so trust stays RedirectedDefault.
+        let home = tempfile::tempdir().unwrap();
+        let (_, trust) = load_default(Some(home.path()), home.path(), true).unwrap();
+        assert_eq!(trust, ConfigOriginTrust::RedirectedDefault);
+    }
+
     #[cfg(unix)]
     #[test]
     fn account_default_rejects_links_including_dangling_links() {
         use std::os::unix::fs::symlink;
         let home = tempfile::tempdir().unwrap();
         let load = || {
-            load_default(Some(home.path()), home.path())
+            load_default(Some(home.path()), home.path(), false)
                 .map(|(loaded, origin)| (loaded.app, origin))
         };
         let dir = home.path().join(".config/deskdive");
