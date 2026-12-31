@@ -648,6 +648,7 @@ fn enumerate_visible_windows() -> Result<Vec<FocusCandidate>, DesktopError> {
                 title,
                 app,
                 class,
+                desktop: None,
             });
         }
         1
