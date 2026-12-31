@@ -68,8 +68,11 @@ jobs:
         run: |
           set -euo pipefail
           BIN="target/${TARGET}/release/deskdive"
+          # Rust musl default is static-pie: `file` wording varies by
+          # version ("pie executable" vs "static-pie linked"), so assert
+          # structure instead: no INTERP segment, no DT_NEEDED entries.
           file "$BIN"
-          file "$BIN" | grep -qi "statically linked"
+          readelf -l "$BIN" | grep -E "INTERP|DYNAMIC" || true
           if readelf -l "$BIN" | grep -q INTERP; then
             echo "FAIL: binary has an INTERP segment (not static)" >&2
             exit 1
