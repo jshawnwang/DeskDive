@@ -285,14 +285,14 @@ impl X11Desktop {
         let (Some(previous), Some(pinned)) = (previous, self.pinned_desktop) else {
             return;
         };
-        if self.root_cardinal(b"_NET_CURRENT_DESKTOP") == Some(pinned) {
-            if let Err(error) = self.switch_desktop(previous) {
-                tracing::warn!(
-                    target: "deskdive::desktop::x11",
-                    %error,
-                    "workspace scope: could not return to previous desktop"
-                );
-            }
+        if self.root_cardinal(b"_NET_CURRENT_DESKTOP") == Some(pinned)
+            && let Err(error) = self.switch_desktop(previous)
+        {
+            tracing::warn!(
+                target: "deskdive::desktop::x11",
+                %error,
+                "workspace scope: could not return to previous desktop"
+            );
         }
     }
 }
