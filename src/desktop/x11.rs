@@ -6,6 +6,9 @@ mod events;
 mod input;
 pub(crate) mod keyboard;
 mod windows;
+mod workspace;
+
+pub use workspace::WorkspaceStatus;
 
 use std::sync::Mutex;
 
@@ -300,6 +303,7 @@ pub struct X11Desktop {
     capture: Arc<capture::Captures>,
     capabilities: Capabilities,
     semantics: Option<Arc<semantic::SemanticCoordinator>>,
+    pinned_desktop: Option<u32>,
 }
 
 impl X11Desktop {
@@ -352,7 +356,29 @@ impl X11Desktop {
             }),
             ..Default::default()
         };
+        let pinned_desktop = {
+            let names = workspace::parse_desktop_names(
+                &conn
+                    .intern_atom(true, b"_NET_DESKTOP_NAMES")
+                    .ok()
+                    .and_then(|cookie| cookie.reply().ok())
+                    .filter(|reply| reply.atom != x11rb::NONE)
+                    .and_then(|reply| {
+                        conn.get_property(false, root, reply.atom, AtomEnum::ANY, 0, 4096)
+                            .ok()
+                    })
+                    .and_then(|cookie| cookie.reply().ok())
+                    .map(|reply| reply.value)
+                    .unwrap_or_default(),
+            );
+            workspace::resolve_pinned(
+                settings.pinned_desktop,
+                settings.pinned_desktop_name.as_deref(),
+                &names,
+            )?
+        };
         Ok(Self {
+            pinned_desktop,
             core: DesktopCore::with_source(settings.default_capture_source),
             conn,
             root,
@@ -768,11 +794,16 @@ impl X11Desktop {
             // Match the foreground identity. Keep the instance as a second
             // name for exact focus queries and privacy exclusions.
             let alias = instance.clone();
+            let desktop = self.window_desktop(client);
+            if !workspace::in_scope(self.pinned_desktop, desktop) {
+                continue;
+            }
             candidates.push(FocusCandidate {
                 id: client.to_string(),
                 title,
                 app: class.or(instance),
                 class: alias,
+                desktop,
             });
         }
         Ok(candidates)
@@ -858,6 +889,7 @@ impl Driver for X11Desktop {
         self.capture.idle(&self.conn)
     }
     fn capture_scaled(&self, bounds: Rect, output: (u32, u32)) -> Result<RgbaImage, DesktopError> {
+        self.workspace_gate_observe()?;
         self.capture
             .grab(&self.conn, self.screen, bounds, output)
             .map_err(|err| {
@@ -1018,6 +1050,15 @@ impl Driver for X11Desktop {
     fn caps(&self) -> Capabilities {
         self.capabilities
     }
+    fn workspace_gate_observe(&self) -> Result<(), DesktopError> {
+        X11Desktop::workspace_gate_observe(self)
+    }
+    fn workspace_before_act(&self) -> Result<Option<u32>, DesktopError> {
+        X11Desktop::workspace_before_act(self)
+    }
+    fn workspace_after_act(&self, previous: Option<u32>) {
+        X11Desktop::workspace_after_act(self, previous)
+    }
     async fn list_windows(&self) -> Result<Option<Vec<FocusCandidate>>, DesktopError> {
         let desktop = self.clone();
         tokio::task::spawn_blocking(move || desktop.enumerate_windows())
@@ -1026,6 +1067,31 @@ impl Driver for X11Desktop {
             .map(Some)
     }
     async fn focus_window_by_id(&self, id: &str) -> Result<bool, DesktopError> {
+        if let Some(pinned) = self.pinned_desktop {
+            let window: Window = id.parse().map_err(|_| {
+                DesktopError::Unavailable(format!(
+                    "workspace scope: cannot verify desktop of window {id:?}"
+                ))
+            })?;
+            let desktop = self.window_desktop(window);
+            if !workspace::in_scope(Some(pinned), desktop) {
+                return Err(DesktopError::Unavailable(format!(
+                    "workspace scope: refusing to focus window {id} on desktop {} outside pinned desktop {pinned}",
+                    desktop.map_or_else(|| "unknown".into(), |d| d.to_string())
+                )));
+            }
+            // Switch to pinned only to act, return after focus dispatch.
+            let previous = self.workspace_before_act()?;
+            let result = self.focus_window_dispatch(id).await;
+            self.workspace_after_act(previous);
+            return result;
+        }
+        self.focus_window_dispatch(id).await
+    }
+}
+
+impl X11Desktop {
+    async fn focus_window_dispatch(&self, id: &str) -> Result<bool, DesktopError> {
         let target = crate::desktop::focus::format_wmctrl_window_id(id);
         let status = tokio::process::Command::new("wmctrl")
             .env("DISPLAY", session::x11_display().unwrap_or_default())
@@ -2439,30 +2505,35 @@ mod tests {
                     title: "Notes - org.gnome.Nautilus".into(),
                     app: Some("firefox".into()),
                     class: Some("Navigator".into()),
+                    desktop: None,
                 },
                 FocusCandidate {
                     id: nautilus.to_string(),
                     title: "Home".into(),
                     app: Some("org.gnome.Nautilus".into()),
                     class: Some("org.gnome.Nautilus".into()),
+                    desktop: None,
                 },
                 FocusCandidate {
                     id: browser_vbox.to_string(),
                     title: "Notes - VirtualBox Machine".into(),
                     app: Some("firefox".into()),
                     class: Some("Navigator".into()),
+                    desktop: None,
                 },
                 FocusCandidate {
                     id: vbox.to_string(),
                     title: "Ubuntu   24.04\t[Running]".into(),
                     app: Some("VirtualBox Machine".into()),
                     class: Some("VirtualBox Machine".into()),
+                    desktop: None,
                 },
                 FocusCandidate {
                     id: malformed_net_name.to_string(),
                     title: "Fallback Title".into(),
                     app: Some("FallbackApp".into()),
                     class: Some("fallback".into()),
+                    desktop: None,
                 },
             ]
         );

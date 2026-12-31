@@ -1275,6 +1275,7 @@ fn excluded_untitled_window_outside_the_roi_still_blocks_the_capture_source() {
         title: String::new(),
         app: Some("private.exe".into()),
         class: Some("Edit".into()),
+        desktop: None,
     };
     assert!(candidate.excluded(&apps));
     assert!(candidate.excluded(&["EDIT".into()]));

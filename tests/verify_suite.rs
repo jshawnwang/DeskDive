@@ -138,6 +138,7 @@ mod launch {
                         .into(),
                     ),
                     class: Some("Chrome_WidgetWin_1".into()),
+                    desktop: None,
                 };
                 match self.case {
                     Case::Cold if first => return Ok(Some(vec![])),

@@ -341,6 +341,7 @@ fn win32_window(id: &str, title: &str, exe: &str) -> FocusCandidate {
         title: title.into(),
         app: Some(exe.into()),
         class: Some("Chrome_WidgetWin_1".into()),
+        desktop: None,
     }
 }
 

@@ -684,6 +684,7 @@ mod tests {
                     title: w.title.clone(),
                     app: w.app.clone(),
                     class: Some(class.into()),
+                    desktop: None,
                 }]));
                 d.set_active_window(Some(w));
                 let result = d.observe(Default::default()).await;
@@ -737,6 +738,7 @@ mod tests {
                 app,
                 title: "hidden".into(),
                 class: None,
+                desktop: None,
             }]));
             assert!(d.observe(request.clone()).await.is_err());
             assert!(d.observe_passive(request.clone()).await.is_err());

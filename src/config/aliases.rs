@@ -309,6 +309,7 @@ mod tests {
             id: id.into(),
             title: "Document".into(),
             class: None,
+            desktop: None,
             app: Some(
                 if cfg!(windows) {
                     "Code.exe"

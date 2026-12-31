@@ -597,6 +597,14 @@ pub struct ControlSettings {
     pub color_change_detection: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visible_reply_bytes: Option<usize>,
+    /// Pin observe/act to one EWMH virtual desktop (0-based index;
+    /// workspace 4 is index 3). X11 only; unset means unscoped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_desktop: Option<u32>,
+    /// Pin by `_NET_DESKTOP_NAMES` name instead of (or checked against)
+    /// `pinned_desktop`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_desktop_name: Option<String>,
 }
 
 pub const HARD_MAX_HOLD_MS: u16 = 10_000;
@@ -637,6 +645,8 @@ impl Default for ControlSettings {
             visual_history: VisualHistoryFormat::default(),
             color_change_detection: false,
             visible_reply_bytes: None,
+            pinned_desktop: None,
+            pinned_desktop_name: None,
         }
     }
 }

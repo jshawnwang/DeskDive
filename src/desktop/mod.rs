@@ -51,7 +51,7 @@ pub use win32::Win32Desktop;
 /// Release and rollback run in reverse order and retain every failed up edge.
 pub use win32_plan::Keys as PressedKeys;
 #[cfg(target_os = "linux")]
-pub use x11::X11Desktop;
+pub use x11::{WorkspaceStatus, X11Desktop};
 
 /// The backend for an explicit session. Callers that already know the answer,
 /// such as the CLI after asking the user, use this instead of detection.

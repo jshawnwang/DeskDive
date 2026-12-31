@@ -1785,18 +1785,21 @@ async fn excluded_apps_reject_the_full_source_before_roi_or_differential_publica
         title: "Draft".into(),
         app: Some("editor".into()),
         class: None,
+        desktop: None,
     };
     let private = FocusCandidate {
         id: "2".into(),
         title: "Private document".into(),
         app: Some("private".into()),
         class: None,
+        desktop: None,
     };
     let unknown = FocusCandidate {
         id: "3".into(),
         title: "Unknown document".into(),
         app: None,
         class: None,
+        desktop: None,
     };
     let foreground = WindowInfo {
         id: editor.id.clone(),

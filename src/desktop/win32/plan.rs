@@ -730,6 +730,7 @@ mod tests {
             title: id.into(),
             app: Some(format!("{id}.exe")),
             class: None,
+            desktop: None,
         }];
         assert!(matches!(
             registered_launch_window(&windows, id, |_| None),
@@ -744,6 +745,7 @@ mod tests {
             title: "Console".into(),
             app: Some("ApplicationFrameHost.exe".into()),
             class: None,
+            desktop: None,
         };
         let windows = [window("0x10"), window("0x20")];
         for id in [
