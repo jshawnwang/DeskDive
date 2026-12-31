@@ -409,6 +409,17 @@ pub(super) trait Driver: Clone + Send + Sync + 'static {
         async { Ok(TextEntryEvidence::Unavailable) }
     }
     fn caps(&self) -> Capabilities;
+    /// Workspace scope gate for observe: refuse (never switch) outside
+    /// the pinned desktop. Default unscoped.
+    fn workspace_gate_observe(&self) -> Result<(), DesktopError> {
+        Ok(())
+    }
+    /// Workspace scope for act: switch to pinned only to act, returning
+    /// the previous desktop to restore in `workspace_after_act`.
+    fn workspace_before_act(&self) -> Result<Option<u32>, DesktopError> {
+        Ok(None)
+    }
+    fn workspace_after_act(&self, _previous: Option<u32>) {}
     fn capture_backend(&self) -> Option<&'static str> {
         None
     }
@@ -1602,45 +1613,51 @@ impl<D: Driver> DesktopBackend for D {
                 armed: true,
                 pacing: ActionPacing::Standard,
             };
-            for edge in inputs.edges() {
-                action.check()?;
-                let key = match &edge {
-                    crate::control::HeldInput::Key(k) => Some(k.clone()),
-                    crate::control::HeldInput::Modifier(m) => Some(m.name().into()),
-                    _ => None,
-                };
-                let input = if let Some(key) = key {
-                    let held = driver
-                        .core()
-                        .held()
-                        .into_iter()
-                        .filter_map(|item| match item {
-                            Held::Key(k) => Some(k),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>();
-                    driver
-                        .before_key_down(&key, &held, &action.token, &action.interrupted)
-                        .await?;
-                    Held::Key(key)
-                } else if let crate::control::HeldInput::Button(button) = edge {
-                    Held::Button(button)
-                } else {
-                    unreachable!()
-                };
-                action.preflight_for(&target).await?;
-                if matches!(input, Held::Button(_)) {
-                    let (x, y) = target.anchor.ok_or(DesktopError::StaleObservation(0))?;
-                    action.check_pointer((x, y))?;
-                    driver.move_to(x, y)?;
+            let previous_desktop = driver.workspace_before_act()?;
+            let run = async {
+                for edge in inputs.edges() {
+                    action.check()?;
+                    let key = match &edge {
+                        crate::control::HeldInput::Key(k) => Some(k.clone()),
+                        crate::control::HeldInput::Modifier(m) => Some(m.name().into()),
+                        _ => None,
+                    };
+                    let input = if let Some(key) = key {
+                        let held = driver
+                            .core()
+                            .held()
+                            .into_iter()
+                            .filter_map(|item| match item {
+                                Held::Key(k) => Some(k),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>();
+                        driver
+                            .before_key_down(&key, &held, &action.token, &action.interrupted)
+                            .await?;
+                        Held::Key(key)
+                    } else if let crate::control::HeldInput::Button(button) = edge {
+                        Held::Button(button)
+                    } else {
+                        unreachable!()
+                    };
                     action.preflight_for(&target).await?;
-                    action.check_pointer((x, y))?;
+                    if matches!(input, Held::Button(_)) {
+                        let (x, y) = target.anchor.ok_or(DesktopError::StaleObservation(0))?;
+                        action.check_pointer((x, y))?;
+                        driver.move_to(x, y)?;
+                        action.preflight_for(&target).await?;
+                        action.check_pointer((x, y))?;
+                    }
+                    action.press(input, target.anchor)?;
                 }
-                action.press(input, target.anchor)?;
-            }
-            action.check()?;
-            action.armed = false;
-            Ok(())
+                action.check()?;
+                action.armed = false;
+                Ok(())
+            };
+            let result = run.await;
+            driver.workspace_after_act(previous_desktop);
+            result
         })
     }
 
@@ -1776,6 +1793,7 @@ impl<D: Driver> DesktopBackend for D {
 
     fn observe(&self, request: CaptureRequest) -> BoxFuture<'_, Result<Observation, DesktopError>> {
         Box::pin(async move {
+            self.workspace_gate_observe()?;
             // Only a live caller can publish pixels or consume the scroll delta.
             publish(self.core(), capture(self, request).await?)
         })
@@ -1828,6 +1846,7 @@ impl<D: Driver> DesktopBackend for D {
         request: CaptureRequest,
     ) -> BoxFuture<'_, Result<Observation, DesktopError>> {
         Box::pin(async move {
+            self.workspace_gate_observe()?;
             let sample = capture(self, request).await?;
             if self.visibility_revision() != sample.privacy.revision {
                 return Err(DesktopError::Cancelled);
@@ -1878,9 +1897,14 @@ impl<D: Driver> DesktopBackend for D {
                 armed: true,
                 pacing,
             };
+            // Switch to the pinned desktop only to act; always return
+            // afterwards (even on error), unless the user moved.
+            let previous_desktop = self.workspace_before_act()?;
             // Keep cleanup armed on error. Failed releases stay in the ledger
             // for retry without replacing the original action error.
-            action.run(&primitive).await?;
+            let result = action.run(&primitive).await;
+            self.workspace_after_act(previous_desktop);
+            result?;
             action.armed = false;
             self.record(primitive);
             Ok(Receipt {
@@ -2519,6 +2543,7 @@ mod tests {
                         id: "2".into(),
                         app: Some("Other".into()),
                         class: None,
+                        desktop: None,
                         title: String::new(),
                     }]));
                 }

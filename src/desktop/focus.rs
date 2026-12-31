@@ -10,6 +10,9 @@ pub struct FocusCandidate {
     /// `MozillaWindowClass` alongside `firefox.exe`, or X11 `WM_CLASS` class
     /// alongside the instance name in `app`).
     pub class: Option<String>,
+    /// EWMH virtual desktop index (`_NET_WM_DESKTOP`); 0xFFFFFFFF is
+    /// sticky (all desktops). None when unknown/not applicable.
+    pub desktop: Option<u32>,
 }
 
 impl FocusCandidate {
@@ -202,6 +205,7 @@ mod tests {
             title: title.into(),
             app: app.map(str::to_owned),
             class: class.map(str::to_owned),
+            desktop: None,
         }
     }
 
@@ -490,12 +494,14 @@ mod tests {
                 title: "Notes - org.gnome.Nautilus".into(),
                 app: firefox_instance.clone(),
                 class: firefox_class.clone(),
+                desktop: None,
             },
             FocusCandidate {
                 id: "42".into(),
                 title: "Home".into(),
                 app: nautilus_instance,
                 class: nautilus_class,
+                desktop: None,
             },
         ];
         assert_eq!(
@@ -515,12 +521,14 @@ mod tests {
                 title: "Notes - VirtualBox Machine".into(),
                 app: firefox_instance.clone(),
                 class: firefox_class.clone(),
+                desktop: None,
             },
             FocusCandidate {
                 id: "201".into(),
                 title: "Ubuntu   24.04\t[Running]".into(),
                 app: vbox_instance,
                 class: vbox_class,
+                desktop: None,
             },
         ];
         assert_eq!(
@@ -540,18 +548,21 @@ mod tests {
                 title: "Notes - com.example.App".into(),
                 app: firefox_instance.clone(),
                 class: firefox_class.clone(),
+                desktop: None,
             },
             FocusCandidate {
                 id: "301".into(),
                 title: "Notes - Example Suite App".into(),
                 app: firefox_instance,
                 class: firefox_class,
+                desktop: None,
             },
             FocusCandidate {
                 id: "302".into(),
                 title: "Workspace".into(),
                 app: distinct_instance,
                 class: distinct_class,
+                desktop: None,
             },
         ];
         assert_eq!(
