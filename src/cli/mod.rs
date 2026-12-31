@@ -40,8 +40,15 @@ macro_rules! examples {
     };
 }
 
+/// Build stamp injected by CI (e.g. `0.5.2-pr1-12311553`); falls back to
+/// the crate version for ordinary builds.
+pub const BUILD_VERSION: &str = match option_env!("DESKDIVE_BUILD_STAMP") {
+    Some(stamp) if !stamp.is_empty() => stamp,
+    _ => env!("CARGO_PKG_VERSION"),
+};
+
 #[derive(Parser)]
-#[command(name="deskdive", version, color=clap::ColorChoice::Never, about = "Control your desktop with text or voice.",
+#[command(name="deskdive", version = BUILD_VERSION, color=clap::ColorChoice::Never, about = "Control your desktop with text or voice.",
     after_help = examples!("doctor", "run --text-only", "mcp --print-config"))]
 pub struct Cli {
     #[arg(long, global = true)]

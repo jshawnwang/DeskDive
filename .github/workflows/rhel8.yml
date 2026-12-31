@@ -1,0 +1,147 @@
+name: RHEL8 musl binary
+
+# Fork-local static musl build so the binary runs on RHEL 8 (glibc 2.28),
+# where the upstream GLIBC 2.39 Linux binary cannot. See docs/rhel8.md.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rhel8-musl-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  musl:
+    name: Build x86_64-unknown-linux-musl (static)
+    runs-on: ubuntu-24.04
+    env:
+      TARGET: x86_64-unknown-linux-musl
+      CC_x86_64_unknown_linux_musl: musl-gcc
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Compute build stamp
+        id: stamp
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          test -n "$VERSION"
+          PR="${PR_NUMBER:-0}"
+          WHEN="$(TZ=Asia/Taipei date +%m%d%H%M)"
+          STAMP="${VERSION}-pr${PR}-${WHEN}"
+          echo "stamp=${STAMP}" >> "$GITHUB_OUTPUT"
+          echo "Build stamp: ${STAMP}"
+
+      - name: Install musl tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools file binutils
+          musl-gcc --version | head -n1
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: rhel8-musl
+
+      - name: Build release binary (default features, no Wayland)
+        env:
+          DESKDIVE_BUILD_STAMP: ${{ steps.stamp.outputs.stamp }}
+        run: cargo build --release --locked --target "$TARGET"
+
+      - name: Verify static binary, version stamp, and size
+        env:
+          STAMP: ${{ steps.stamp.outputs.stamp }}
+        run: |
+          set -euo pipefail
+          BIN="target/${TARGET}/release/deskdive"
+          # Rust musl default is static-pie: `file` wording varies by
+          # version ("pie executable" vs "static-pie linked"), so assert
+          # structure instead: no INTERP segment, no DT_NEEDED entries.
+          file "$BIN"
+          readelf -l "$BIN" | grep -E "INTERP|DYNAMIC" || true
+          if readelf -l "$BIN" | grep -q INTERP; then
+            echo "FAIL: binary has an INTERP segment (not static)" >&2
+            exit 1
+          fi
+          if readelf -d "$BIN" 2>/dev/null | grep -q NEEDED; then
+            echo "FAIL: binary has DT_NEEDED entries (not static)" >&2
+            readelf -d "$BIN" | grep NEEDED >&2 || true
+            exit 1
+          fi
+          echo "No INTERP, no DT_NEEDED: static OK"
+          ldd "$BIN" 2>&1 || true
+          GOT="$("$BIN" --version)"
+          echo "--version: ${GOT}"
+          test "$GOT" = "deskdive ${STAMP}"
+          BYTES="$(wc -c < "$BIN" | tr -d '[:space:]')"
+          echo "Binary size: ${BYTES} B"
+
+      - name: Doctor smoke (headless CI, honest failures)
+        run: |
+          set -uo pipefail
+          BIN="target/${TARGET}/release/deskdive"
+          # Headless CI has no display/audio/model config, so doctor is
+          # expected to report failing checks and may exit non-zero.
+          # Assert only that the binary runs and emits parseable JSON;
+          # the check results themselves are printed, never faked.
+          set +e
+          "$BIN" doctor --json > doctor.json 2> doctor.stderr
+          CODE=$?
+          set -e
+          echo "doctor exit code: ${CODE} (non-zero expected headless)"
+          echo "--- doctor stderr ---"
+          cat doctor.stderr || true
+          echo "--- doctor json ---"
+          cat doctor.json || true
+          python3 -c "import json,sys; json.load(open('doctor.json')); print('doctor JSON parses OK')"
+
+      - name: Package tar.gz + sha256
+        env:
+          STAMP: ${{ steps.stamp.outputs.stamp }}
+        run: |
+          set -euo pipefail
+          ARCHIVE="deskdive-${STAMP}-x86_64-musl.tar.gz"
+          mkdir -p dist
+          cp "target/${TARGET}/release/deskdive" dist/deskdive
+          tar -czf "$ARCHIVE" LICENSE-MIT LICENSE-APACHE NOTICE THIRD_PARTY_LICENSES -C dist deskdive
+          sha256sum "$ARCHIVE" > "${ARCHIVE}.sha256"
+          cat "${ARCHIVE}.sha256"
+          ls -lh "$ARCHIVE"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: deskdive-${{ steps.stamp.outputs.stamp }}-x86_64-musl
+          path: |
+            deskdive-${{ steps.stamp.outputs.stamp }}-x86_64-musl.tar.gz
+            deskdive-${{ steps.stamp.outputs.stamp }}-x86_64-musl.tar.gz.sha256
+
+      - name: Publish dev-rhel8 prerelease (main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAMP: ${{ steps.stamp.outputs.stamp }}
+        run: |
+          set -euo pipefail
+          ARCHIVE="deskdive-${STAMP}-x86_64-musl.tar.gz"
+          NOTES="Static musl build ${STAMP} (x86_64-unknown-linux-musl, default tray, no Wayland). Runs on RHEL 8; see docs/rhel8.md. Rolling dev prerelease, replaced on each main build."
+          if gh release view dev-rhel8 >/dev/null 2>&1; then
+            gh release upload dev-rhel8 "$ARCHIVE" "${ARCHIVE}.sha256" --clobber
+            gh release edit dev-rhel8 --title "dev-rhel8 ${STAMP}" --notes "$NOTES" --prerelease
+          else
+            gh release create dev-rhel8 "$ARCHIVE" "${ARCHIVE}.sha256" \
+              --title "dev-rhel8 ${STAMP}" --notes "$NOTES" --prerelease
+          fi
