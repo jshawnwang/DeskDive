@@ -65,3 +65,28 @@ statically linked (CI asserts no `INTERP` segment and no `DT_NEEDED`).
   JSON; it does not claim those checks pass.
 
 This page is English only; no zh parity is claimed for fork docs.
+
+## Pinned workspace (virtual desktop)
+
+On EWMH desktops (for example MATE/Marco) DeskDive can be pinned to one
+virtual desktop as a dedicated agent desk:
+
+```toml
+[control]
+pinned_desktop = 3        # 0-based EWMH index; workspace 4 is index 3
+# or: pinned_desktop_name = "agent"   # matched against _NET_DESKTOP_NAMES
+```
+
+- Observe/capture only on the pinned desktop; outside it, observe
+  refuses with a named workspace-scope error and never switches.
+  X11 capture only ever sees the visible desktop.
+- Act switches to the pinned desktop only to act (after a warning log
+  and brief delay), then returns to the previous desktop unless the
+  user has already moved — physical-input handover always wins.
+- Window listing carries each window's desktop (`_NET_WM_DESKTOP`,
+  sticky windows included) and is filtered to the pinned desktop;
+  focusing a window outside it refuses with a named error.
+- `doctor` reports workspace support plus current/pinned desktop.
+
+UNVERIFIED: real MATE/Marco switching, overlay warning text (warning is
+log + delay in this slice), and multi-monitor workspace behaviour.
