@@ -6930,6 +6930,7 @@ async fn focus_window_does_not_retry_a_refused_id_with_an_ambiguous_title() {
                 title: title.into(),
                 app: None,
                 class: None,
+                desktop: None,
             })
             .into(),
     ));
@@ -6971,12 +6972,14 @@ async fn focus_window_reports_ambiguity_even_when_one_matching_window_is_active(
             title: "Doc A - Editor".into(),
             app: Some("editor.exe".into()),
             class: Some("Editor".into()),
+            desktop: None,
         },
         FocusCandidate {
             id: "0x20".into(),
             title: "Doc B - Editor".into(),
             app: Some("editor.exe".into()),
             class: Some("Editor".into()),
+            desktop: None,
         },
     ]));
     // Active window's app matches the request ("Editor") verbatim so the old
@@ -7029,12 +7032,14 @@ async fn focus_window_prefers_higher_tier_window_over_active_app_match_and_verif
             title: "Draft".into(),
             app: Some("editor.exe".into()),
             class: Some("Editor".into()),
+            desktop: None,
         },
         FocusCandidate {
             id: "0x20".into(),
             title: "Editor".into(),
             app: Some("notepad.exe".into()),
             class: Some("Notepad".into()),
+            desktop: None,
         },
     ]));
     // Active window's app matches the request ("Editor") verbatim so the old
@@ -7087,12 +7092,14 @@ async fn focus_window_refreshes_stale_cached_observation_before_already_focused_
             title: "Window A".into(),
             app: Some("app_a.exe".into()),
             class: Some("ClassA".into()),
+            desktop: None,
         },
         FocusCandidate {
             id: "0x20".into(),
             title: "Window B".into(),
             app: Some("app_b.exe".into()),
             class: Some("ClassB".into()),
+            desktop: None,
         },
     ]));
     let desktop_bounds = Rect {
@@ -7202,12 +7209,14 @@ async fn focus_window_contradicts_when_post_activation_focus_lands_on_wrong_wind
                 title: "Editor tips".into(),
                 app: Some("chrome.exe".into()),
                 class: Some("Chrome_WidgetWin_1".into()),
+                desktop: None,
             },
             FocusCandidate {
                 id: "0x20".into(),
                 title: "Editor".into(),
                 app: Some("editor.exe".into()),
                 class: Some("EditorWindow".into()),
+                desktop: None,
             },
         ]));
         fake.set_active_window(Some(WindowInfo {
@@ -7301,12 +7310,14 @@ async fn focus_window_recaptures_when_focus_shifts_during_window_enumeration() {
             title: "Window A".into(),
             app: Some("app_a.exe".into()),
             class: Some("ClassA".into()),
+            desktop: None,
         },
         FocusCandidate {
             id: "0x20".into(),
             title: "Window B".into(),
             app: Some("app_b.exe".into()),
             class: Some("ClassB".into()),
+            desktop: None,
         },
     ]));
     fake.set_active_window(Some(WindowInfo {
@@ -8278,6 +8289,7 @@ mod m1 {
             title: "hidden".into(),
             app: Some("private".into()),
             class: None,
+            desktop: None,
         }]));
         let roi = Rect {
             x: 0,
@@ -9233,6 +9245,7 @@ mod m1 {
             title: "Editor".into(),
             app: None,
             class: None,
+            desktop: None,
         }]));
         let c = start(settings(), desktop, &io).await;
         let result = submit(&c, semantic("focus_window", "Editor"))
