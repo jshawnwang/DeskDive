@@ -74,6 +74,8 @@ fn account_home_dir() -> io::Result<PathBuf> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AccountHomeSource {
     AccountDatabase,
+    // Only constructed by the Unix $HOME fallback.
+    #[cfg_attr(windows, allow(dead_code))]
     HomeEnvironment,
 }
 
@@ -330,8 +332,7 @@ mod tests {
         // account-database lookup fails (musl getpwuid_r EIO) and a
         // validated $HOME must take over, labelled as environment-derived.
         let home = tempfile::tempdir()?;
-        let primary = Err(io::Error::new(
-            io::ErrorKind::Other,
+        let primary = Err(io::Error::other(
             "getpwuid_r failed for euid 424242: input/output error",
         ));
         let (resolved, source) = resolve_account_home(primary, Some(home.path().to_path_buf()))?;
