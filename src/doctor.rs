@@ -916,6 +916,16 @@ async fn display(
             Err(e) => return Err(e.into()),
         };
         report.check("DISPLAY", true, display, "");
+        let workspace = desktop.workspace_status();
+        report.check(
+            "Workspace (virtual desktop)",
+            workspace.supported()
+                && workspace
+                    .pinned
+                    .is_none_or(|pinned| workspace.current == Some(pinned)),
+            workspace.describe(),
+            "Switch to the pinned desktop, or set control.pinned_desktop / pinned_desktop_name in config",
+        );
         let xwayland_server = extensions(report, display);
         (desktop, xwayland || xwayland_server)
     };
@@ -971,11 +981,14 @@ async fn display(
             "X11 capture",
             captured,
             if !captured {
-                "no usable frame"
+                match &observation {
+                    Err(error) => error.to_string(),
+                    Ok(_) => "no usable frame".to_string(),
+                }
             } else if desktop.uses_shm() {
-                "via MIT-SHM"
+                "via MIT-SHM".to_string()
             } else {
-                "via GetImage"
+                "via GetImage".to_string()
             },
             DISPLAY_FIX,
         );
@@ -1004,7 +1017,12 @@ async fn display(
     #[cfg(not(target_os = "linux"))]
     let (captured, preflight) = (observation.is_ok(), true);
     input_checks(report, caps, monitoring, captured, preflight, xwayland);
-    let obs = observation?;
+    let obs = match observation {
+        Ok(obs) => obs,
+        // Named refusals (e.g. workspace scope) are already reported as
+        // checks above; doctor must still print the full report.
+        Err(_) => return Ok(()),
+    };
     x11_image(report, xwayland, &obs.frame);
     for m in &obs.monitors {
         let b = m.bounds;
