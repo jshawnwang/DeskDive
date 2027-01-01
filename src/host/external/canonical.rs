@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     control::{Action, ActionBlockStep, ControlValidation, HeldGroup, HeldKeys},
     models::Target,
+    overlay::OverlayShape,
     surface::external::normalize_key,
 };
 
@@ -39,9 +40,9 @@ fn keys(chord: &mut [String]) {
     }
 }
 
-fn shapes(changes: &mut [OverlayShape]) -> Result<(), HostError> {
-    for shape in changes {
-        match shape {
+fn shapes(changes: &mut [crate::control::AnnotatedShape]) -> Result<(), HostError> {
+    for change in changes {
+        match &mut change.shape {
             OverlayShape::Circle { center, radius_px } => {
                 point(center)?;
                 if !radius_px.is_finite() || *radius_px <= 0.0 {
