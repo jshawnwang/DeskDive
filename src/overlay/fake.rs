@@ -150,6 +150,11 @@ impl FakeOverlay {
         self.state.lock().unwrap().hides > 0
     }
 
+    /// Simulate the human completing a mark-back drag over `region`.
+    pub fn mark_back(&self, region: Rect) {
+        self.emit(OverlayEvent::MarkBack { region });
+    }
+
     pub fn emit(&self, event: OverlayEvent) {
         self.events.send(event);
     }

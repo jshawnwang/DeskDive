@@ -61,6 +61,7 @@ pub(super) struct Windows {
     panel_mapped: bool,
     input_mask: InputMask,
     panel_mask: InputMask,
+    mark_input: bool,
     face: FaceKind,
     reset: bool,
     work: WorkArea,
@@ -503,6 +504,14 @@ impl Windows {
         )?
         .check()?;
         conn.xinput_xi_select_events(
+            canvas,
+            &[xinput::EventMask {
+                deviceid: Device::ALL_MASTER.into(),
+                mask: vec![Mask::BUTTON_PRESS | Mask::BUTTON_RELEASE | Mask::MOTION],
+            }],
+        )?
+        .check()?;
+        conn.xinput_xi_select_events(
             panel,
             &[xinput::EventMask {
                 deviceid: Device::ALL_MASTER.into(),
@@ -574,6 +583,7 @@ impl Windows {
             panel_mapped: false,
             input_mask: InputMask::Bounding,
             panel_mask: InputMask::Exact(None),
+            mark_input: false,
             face: FaceKind::Pill,
             reset: false,
             work,
@@ -818,6 +828,28 @@ impl Windows {
                         && self.sources.physical_pointer(e.sourceid) =>
                 {
                     inputs.push(UiInput::Release(e.root_x >> 16, e.root_y >> 16));
+                }
+                Event::XinputButtonPress(e)
+                    if e.response_type & 0x80 == 0
+                        && !pre_marker
+                        && self.mark_input
+                        && e.event == self.canvas.window
+                        && e.detail == 1
+                        && self.sources.physical_pointer(e.sourceid) =>
+                {
+                    inputs.push(UiInput::MarkPress(e.root_x >> 16, e.root_y >> 16));
+                }
+                Event::XinputMotion(e) if self.mark_input && e.event == self.canvas.window => {
+                    inputs.push(UiInput::MarkMotion(e.root_x >> 16, e.root_y >> 16));
+                }
+                Event::XinputButtonRelease(e)
+                    if e.response_type & 0x80 == 0
+                        && self.mark_input
+                        && e.event == self.canvas.window
+                        && e.detail == 1
+                        && self.sources.physical_pointer(e.sourceid) =>
+                {
+                    inputs.push(UiInput::MarkRelease(e.root_x >> 16, e.root_y >> 16));
                 }
                 Event::LeaveNotify(e)
                     if e.event == self.panel.window && e.mode != NotifyMode::GRAB =>
@@ -1342,6 +1374,7 @@ impl Surfaces for Windows {
                 face: super::FaceKind::Pill,
                 pill_input: None,
                 panel_input: None,
+                mark_input: false,
             },
             false,
         )
@@ -1456,6 +1489,62 @@ impl Windows {
                 .map_err(backend)?;
         } else if update.damage.is_none() && self.canvas.backing.is_some() {
             frame.clear_canvas(&mut self.canvas).map_err(backend)?;
+        }
+        if update.mark_input {
+            // Full-canvas capture for one mark-back drag. XShape clips
+            // input to the bounding shape, and an ink-free canvas has an
+            // empty bounding shape (and may be shrunk to 1x1), so arm
+            // geometry + bounding + input together. The disarm repaint
+            // redraws or clears the canvas, restoring click-through.
+            let workspace = update.workspace;
+            frame.pending.push(
+                self.conn
+                    .configure_window(
+                        self.canvas.window,
+                        &ConfigureWindowAux::new()
+                            .x(workspace.x)
+                            .y(workspace.y)
+                            .width(workspace.width)
+                            .height(workspace.height),
+                    )
+                    .map_err(backend)?,
+            );
+            for kind in [SK::BOUNDING, SK::INPUT] {
+                frame.pending.push(
+                    self.conn
+                        .shape_rectangles(
+                            SO::SET,
+                            kind,
+                            ClipOrdering::UNSORTED,
+                            self.canvas.window,
+                            0,
+                            0,
+                            &[Rectangle {
+                                x: 0,
+                                y: 0,
+                                width: workspace.width.min(u16::MAX as u32) as u16,
+                                height: workspace.height.min(u16::MAX as u32) as u16,
+                            }],
+                        )
+                        .map_err(backend)?,
+                );
+            }
+            self.mark_input = true;
+        } else if self.mark_input {
+            frame.pending.push(
+                self.conn
+                    .shape_rectangles(
+                        SO::SET,
+                        SK::INPUT,
+                        ClipOrdering::UNSORTED,
+                        self.canvas.window,
+                        0,
+                        0,
+                        &[],
+                    )
+                    .map_err(backend)?,
+            );
+            self.mark_input = false;
         }
         if update.pill_dirty || self.reset {
             // Only the orb pulses. Its pixels never change the outer shape.
@@ -1764,6 +1853,7 @@ mod tests {
             face: super::FaceKind::Pill,
             pill_input: None,
             panel_input: None,
+            mark_input: false,
             damage: Some(&[
                 Rect {
                     x: -2,
@@ -1803,6 +1893,7 @@ mod tests {
             face: super::FaceKind::Pill,
             pill_input: None,
             panel_input: None,
+            mark_input: false,
             pill_damage: Some(Rect {
                 x: 3,
                 y: 2,
@@ -1953,6 +2044,7 @@ mod tests {
             face: super::FaceKind::Pill,
             pill_input: None,
             panel_input: None,
+            mark_input: false,
         })?;
         assert!(input()?.is_empty());
         let face = |face| DrawUpdate {
@@ -1977,6 +2069,7 @@ mod tests {
                 radius_px: 0,
             }),
             panel_input: None,
+            mark_input: false,
         };
         hud.draw_update(face(FaceKind::Pill))?;
         hud.set_visible(false)?;
@@ -2078,6 +2171,7 @@ mod tests {
                 },
                 radius_px: 8,
             }),
+            mark_input: false,
         })?;
         for name in [PILL_ATOM, PANEL_ATOM] {
             let atom = conn.intern_atom(true, name)?.reply()?.atom;
@@ -2109,6 +2203,7 @@ mod tests {
                 },
                 radius_px: 8,
             }),
+            mark_input: false,
         })?;
         conn.xtest_fake_input(xproto::MOTION_NOTIFY_EVENT, 0, 0, root, 135, 16, 0)?
             .check()?;
@@ -2144,6 +2239,84 @@ mod tests {
                 .iter()
                 .any(|i| matches!(i, UiInput::PanelClick(..)))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn isolated_xvfb_mark_back_drag_capture() -> XResult<()> {
+        use x11rb::protocol::{xproto, xtest::ConnectionExt as _};
+        if !isolated("isolated_xvfb_mark_back_drag_capture")? {
+            return Ok(());
+        }
+        let mut hud = Windows::new()?;
+        let conn = hud.conn.clone();
+        let root = hud.root;
+        let workspace = hud.workspace()?;
+        let pill_bounds = Rect {
+            x: 80,
+            y: 10,
+            width: 32,
+            height: 24,
+        };
+        let mut pill = Pixmap::new(32, 24).unwrap();
+        pill.fill(tiny_skia::Color::WHITE);
+        hud.draw(None, &pill, workspace, pill_bounds)?;
+        hud.set_visible(true)?;
+        let update = |mark_input| DrawUpdate {
+            canvas: None,
+            pill: &pill,
+            panel: None,
+            panel_dirty: false,
+            workspace,
+            pill_bounds,
+            damage: None,
+            pill_dirty: false,
+            pill_damage: None,
+            dock_id: "",
+            face: super::FaceKind::Pill,
+            pill_input: None,
+            panel_input: None,
+            mark_input,
+        };
+        let canvas_window = hud.canvas.window;
+        let canvas_input = || -> XResult<_> {
+            Ok(conn
+                .shape_get_rectangles(canvas_window, SK::INPUT)?
+                .reply()?
+                .rectangles)
+        };
+        assert!(canvas_input()?.is_empty(), "canvas starts click-through");
+        hud.draw_update(update(true))?;
+        assert_eq!(canvas_input()?.len(), 1, "mark mode arms full-canvas input");
+
+        let xtest_pointer = conn
+            .xinput_xi_query_device(Device::ALL)?
+            .reply()?
+            .infos
+            .into_iter()
+            .find(|d| d.name.ends_with(b" XTEST pointer"))
+            .expect("XTEST pointer")
+            .deviceid;
+        hud.sources.allow_source_for_test(xtest_pointer);
+        conn.xtest_fake_input(xproto::MOTION_NOTIFY_EVENT, 0, 0, root, 100, 100, 0)?
+            .check()?;
+        conn.xtest_fake_input(xproto::BUTTON_PRESS_EVENT, 1, 0, root, 0, 0, 0)?
+            .check()?;
+        conn.xtest_fake_input(xproto::MOTION_NOTIFY_EVENT, 0, 0, root, 160, 140, 0)?
+            .check()?;
+        conn.xtest_fake_input(xproto::BUTTON_RELEASE_EVENT, 1, 0, root, 0, 0, 0)?
+            .check()?;
+        let drag = hud.poll()?;
+        assert!(
+            drag.iter()
+                .any(|i| matches!(i, UiInput::MarkPress(100, 100))),
+        );
+        assert!(
+            drag.iter()
+                .any(|i| matches!(i, UiInput::MarkRelease(160, 140))),
+        );
+        hud.draw_update(update(false))?;
+        assert!(canvas_input()?.is_empty(), "click-through restored");
         Ok(())
     }
 }

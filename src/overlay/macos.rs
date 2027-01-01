@@ -361,6 +361,7 @@ impl Surfaces for Panels {
             face: super::FaceKind::Pill,
             pill_input: None,
             panel_input: None,
+            mark_input: false,
         })
     }
 
