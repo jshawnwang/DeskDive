@@ -444,13 +444,6 @@ impl Sheet<'_> {
         let reason = replay.is_none().then(|| l.text(reason));
         self.row(l.text(MsgKey::BtnReplay), reason, replay, false, None);
         self.row(
-            l.text(MsgKey::PanelMarkRegion),
-            None,
-            Some(Action(PanelAction::MarkRegion)),
-            false,
-            None,
-        );
-        self.row(
             l.text(MsgKey::RecRow),
             Some(&model.recording.ui_status(|key| l.text(key))),
             model.recording_action().map(|(_, action)| Action(action)),
@@ -498,6 +491,13 @@ impl Sheet<'_> {
             l.text(MsgKey::PanelResetSession),
             None,
             Some(Action(PanelAction::ResetSession)),
+            false,
+            None,
+        );
+        self.row(
+            l.text(MsgKey::PanelMarkRegion),
+            None,
+            Some(Action(PanelAction::MarkRegion)),
             false,
             None,
         );
