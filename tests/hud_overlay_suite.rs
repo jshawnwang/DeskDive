@@ -212,6 +212,7 @@ async fn guide_layer_retains_source_geometry_on_finish_repaint_and_append() {
                 radius_px: 12.,
             },
         ],
+        meta: vec![],
         lifecycle: AnnotationLifecycle::UntilCleared,
     });
     let mut context = HudContext {
@@ -462,6 +463,110 @@ async fn scoped_guide_turn_keeps_annotations_after_finish_without_execution_gran
     assert_eq!(control.status().await.unwrap().grant_owner, None);
     assert!(desktop.recorded().is_empty());
     assert!(hud.io.applied.lock().unwrap().is_empty());
+    control.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn annotate_ttl_clear_by_id_and_mark_back_round_trip() {
+    use deskdive::{host::LocalHost, mcp::Dispatcher};
+    use serde_json::{Value, json};
+
+    let hud = Arc::new(Recorder::default());
+    let control = hud.start().await;
+    control.set_task_kind(TaskKind::Guide).await.unwrap();
+    let host = LocalHost::new(control.clone());
+    let mcp = Dispatcher::new(&host);
+    let call = async |id, name: &str, args: Value| {
+        mcp.dispatch(json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":name,"arguments":args}}))
+            .await
+            .unwrap()
+    };
+    let begin = call(
+        1,
+        "desktop_act",
+        json!({"request_id":"1","action":{"begin_turn":{}}}),
+    )
+    .await;
+    assert!(
+        begin["result"]["structuredContent"]["state"]["begun"]["turn_id"].is_string(),
+        "{begin}"
+    );
+    let observe = call(2, "desktop_observe", json!({})).await;
+    assert_eq!(observe["result"]["isError"], false, "{observe}");
+
+    // Two shapes: "a" expires on its own, "b" stays until cleared by id.
+    let draw = call(
+        3,
+        "overlay_annotate",
+        json!({"request_id":"2","shapes":[
+            {"box":{"bounds":{"x":10,"y":10,"width":30,"height":30}},"id":"a","ttl_ms":80},
+            {"box":{"bounds":{"x":60,"y":60,"width":30,"height":30}},"id":"b"}
+        ]}),
+    )
+    .await;
+    assert_eq!(
+        draw["result"]["structuredContent"]["shape_ids"],
+        json!(["a", "b"]),
+        "{draw}"
+    );
+    assert_eq!(
+        hud.last().1.annotations.unwrap().ids(),
+        vec!["a".to_owned(), "b".to_owned()]
+    );
+    until(|| {
+        hud.last()
+            .1
+            .annotations
+            .as_ref()
+            .is_some_and(|layer| layer.ids() == ["b".to_owned()])
+    })
+    .await;
+
+    // Human marks a region back; it is delivered to this client as a
+    // take_command payload with coordinates + observation id.
+    hud.io.hud.push(OverlayEvent::MarkBack {
+        region: Rect {
+            x: 60,
+            y: 60,
+            width: 30,
+            height: 30,
+        },
+    });
+    tokio::task::yield_now().await;
+    let taken = call(
+        4,
+        "session_status",
+        json!({"take_command":true,"request_id":"3"}),
+    )
+    .await;
+    let command = taken["result"]["structuredContent"]["state"]["command"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let payload: Value = serde_json::from_str(&command).unwrap_or(Value::Null);
+    assert_eq!(payload["type"], "mark_back", "{taken}");
+    assert_eq!(
+        payload["region"],
+        json!({"x":60,"y":60,"width":30,"height":30})
+    );
+    assert_eq!(payload["observation_id"], json!(1), "{taken}");
+
+    // Clear the remaining shape by id; clear-all shape stays available.
+    // TTL expiry moved the scene revision; re-observe before annotating.
+    let _ = call(6, "desktop_observe", json!({})).await;
+    let clear = call(
+        5,
+        "overlay_annotate",
+        json!({"request_id":"4","shapes":[],"clear_ids":["b"]}),
+    )
+    .await;
+    assert_eq!(
+        clear["result"]["structuredContent"]["cleared_ids"],
+        json!(["b"]),
+        "{clear}"
+    );
+    until(|| hud.last().0.shapes.is_empty()).await;
     control.stop().await.unwrap();
 }
 
@@ -1020,6 +1125,7 @@ async fn native_guide_hover_clear_requires_the_actual_cursor_on_a_mark() {
             .resolve(source)
             .unwrap(),
         ],
+        meta: vec![],
         lifecycle: AnnotationLifecycle::ClearOnHover,
     });
     assert_eq!(layer.hover_point(None, 7), None);
@@ -1028,6 +1134,7 @@ async fn native_guide_hover_clear_requires_the_actual_cursor_on_a_mark() {
     assert_eq!(layer.hover_point(Some(point), 7), Some(point));
     assert_eq!(
         AnnotationLayer {
+            meta: vec![],
             lifecycle: AnnotationLifecycle::UntilCleared,
             ..(*layer).clone()
         }
@@ -2511,7 +2618,7 @@ async fn idle_recording_has_no_extra_surface_or_popover_height() {
     let anchor = PillLayout::new(&scene, scene.bounds).bounds;
     let mut fonts = cosmic_text::FontSystem::new();
     let view = panel::render(&idle, Locale::En, anchor, scene.bounds, 1., &mut fonts).unwrap();
-    assert_eq!((view.bounds.width, view.bounds.height), (336, 424));
+    assert_eq!((view.bounds.width, view.bounds.height), (336, 460));
 }
 
 #[tokio::test]

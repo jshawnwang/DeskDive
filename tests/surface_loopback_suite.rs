@@ -945,7 +945,8 @@ async fn gate_11_persistent_guide_annotations(path: Path) {
             annotation: AnnotationRequest {
                 observation: viewport.source,
                 coordinates: CoordinateSpace::SourceNormalized,
-                changes: vec![shape.clone()],
+                changes: vec![shape.clone().into()],
+                clear_ids: vec![],
             },
         })
         .await;

@@ -225,7 +225,8 @@ fn block_and_annotation_sizes_are_bounded() {
     for n in [0, 1, 16, 17] {
         let update = Update::SceneDelta {
             base_revision: 0,
-            changes: vec![shape.clone(); n],
+            changes: vec![shape.clone().into(); n],
+            clear_ids: vec![],
         };
         assert_eq!(ControlValidation::update(&update).is_ok(), n <= 16);
     }
@@ -1728,10 +1729,14 @@ async fn model_coordinates_need_an_explicit_visible_frame_but_queries_can_start_
         }),
         Update::SceneDelta {
             base_revision: status.scene_revision,
-            changes: vec![OverlayShape::Circle {
-                center: point,
-                radius_px: 8.,
-            }],
+            changes: vec![
+                OverlayShape::Circle {
+                    center: point,
+                    radius_px: 8.,
+                }
+                .into(),
+            ],
+            clear_ids: vec![],
         },
     ] {
         let result = frame_update(&io, &brain, header.clone(), update).await;
