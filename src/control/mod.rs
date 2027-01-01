@@ -31,7 +31,9 @@ pub use crate::surface::{
     SurfaceKind,
 };
 pub use block::{ActionBlock, ActionBlockStep, BlockOutcome, Workflow, WorkflowStep};
-pub use canvas::{AnnotationLayer, AnnotationLifecycle, AnnotationOwner};
+pub use canvas::{
+    AnnotatedShape, AnnotationLayer, AnnotationLifecycle, AnnotationOwner, ShapeMeta,
+};
 pub use claim::{ClaimError, DesktopClaim};
 pub use gate::Effect;
 pub use hold::{
@@ -469,7 +471,11 @@ pub enum Update {
     Cancelled(Reason),
     SceneDelta {
         base_revision: u64,
-        changes: Vec<OverlayShape>,
+        changes: Vec<AnnotatedShape>,
+        /// Shape ids to clear before appending `changes`. Both empty is
+        /// the legacy clear-all.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        clear_ids: Vec<String>,
     },
     SemanticAction {
         intent: String,
