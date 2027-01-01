@@ -145,3 +145,141 @@ jobs:
             gh release create dev-rhel8 "$ARCHIVE" "${ARCHIVE}.sha256" \
               --title "dev-rhel8 ${STAMP}" --notes "$NOTES" --prerelease
           fi
+
+  glibc:
+    name: Build x86_64-unknown-linux-gnu (AlmaLinux 8, glibc 2.28)
+    runs-on: ubuntu-24.04
+    container: almalinux:8
+    steps:
+      - name: Install build tools
+        run: |
+          set -euo pipefail
+          dnf install -y --setopt=install_weak_deps=False \
+            gcc gcc-c++ make cmake perl nasm pkgconfig \
+            openssl-devel file binutils git curl tar gzip python3 tzdata
+          gcc --version | head -n1
+          ldd --version | head -n1
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Compute build stamp
+        id: stamp
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          test -n "$VERSION"
+          PR="${PR_NUMBER:-0}"
+          WHEN="$(TZ=Asia/Taipei date +%m%d%H%M)"
+          STAMP="${VERSION}-pr${PR}-${WHEN}"
+          echo "stamp=${STAMP}" >> "$GITHUB_OUTPUT"
+          echo "Build stamp: ${STAMP}"
+
+      - name: Install Rust stable
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$HOME/.cargo/bin/rustc" --version
+
+      - name: Build release binary (default features, no Wayland)
+        env:
+          DESKDIVE_BUILD_STAMP: ${{ steps.stamp.outputs.stamp }}
+        run: cargo build --release --locked
+
+      - name: Verify glibc ceiling, ldd, version stamp, and size
+        env:
+          STAMP: ${{ steps.stamp.outputs.stamp }}
+        run: |
+          set -euo pipefail
+          BIN="target/release/deskdive"
+          file "$BIN"
+          echo "--- DT_NEEDED ---"
+          readelf -d "$BIN" | grep NEEDED || true
+          echo "--- ldd ---"
+          ldd "$BIN"
+          echo "--- GLIBC symbols ---"
+          objdump -T "$BIN" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -5
+          MAX="$(objdump -T "$BIN" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -n1)"
+          echo "Max GLIBC symbol: ${MAX}"
+          python3 -c "import sys; v=tuple(map(int,'$MAX'.split('.'))); sys.exit(0 if v<=(2,28) else 1)" || { echo "FAIL: GLIBC $MAX > 2.28" >&2; exit 1; }
+          GOT="$("$BIN" --version)"
+          echo "--version: ${GOT}"
+          test "$GOT" = "deskdive ${STAMP}"
+          BYTES="$(wc -c < "$BIN" | tr -d '[:space:]')"
+          echo "Binary size: ${BYTES} B"
+
+      - name: Doctor smoke (headless CI, honest failures)
+        run: |
+          set -uo pipefail
+          BIN="target/release/deskdive"
+          set +e
+          "$BIN" doctor --json > doctor.json 2> doctor.stderr
+          CODE=$?
+          set -e
+          echo "doctor exit code: ${CODE} (non-zero expected headless)"
+          cat doctor.stderr || true
+          cat doctor.json || true
+          python3 -c "import json; json.load(open('doctor.json')); print('doctor JSON parses OK')"
+
+      - name: Package tar.gz + sha256
+        env:
+          STAMP: ${{ steps.stamp.outputs.stamp }}
+        run: |
+          set -euo pipefail
+          ARCHIVE="deskdive-${STAMP}-x86_64-glibc.tar.gz"
+          mkdir -p dist
+          cp target/release/deskdive dist/deskdive
+          tar -czf "$ARCHIVE" LICENSE-MIT LICENSE-APACHE NOTICE THIRD_PARTY_LICENSES -C dist deskdive
+          sha256sum "$ARCHIVE" > "${ARCHIVE}.sha256"
+          cat "${ARCHIVE}.sha256"
+          ls -lh "$ARCHIVE"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: deskdive-${{ steps.stamp.outputs.stamp }}-x86_64-glibc
+          path: |
+            deskdive-${{ steps.stamp.outputs.stamp }}-x86_64-glibc.tar.gz
+            deskdive-${{ steps.stamp.outputs.stamp }}-x86_64-glibc.tar.gz.sha256
+
+      - name: Publish beside musl on dev-rhel8 (main only)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAMP: ${{ steps.stamp.outputs.stamp }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PYEOF'
+          import json, os, urllib.request
+          stamp = os.environ["STAMP"]
+          token = os.environ["GH_TOKEN"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          api = "https://api.github.com"
+          def req(method, url, data=None, ctype="application/json"):
+              r = urllib.request.Request(url, method=method, data=data)
+              r.add_header("Authorization", f"Bearer {token}")
+              r.add_header("Accept", "application/vnd.github+json")
+              r.add_header("Content-Type", ctype)
+              with urllib.request.urlopen(r) as resp:
+                  return json.load(resp)
+          try:
+              rel = req("GET", f"{api}/repos/{repo}/releases/tags/dev-rhel8")
+          except urllib.error.HTTPError as e:
+              if e.code != 404:
+                  raise
+              rel = req("POST", f"{api}/repos/{repo}/releases", json.dumps({
+                  "tag_name": "dev-rhel8", "name": f"dev-rhel8 {stamp}",
+                  "body": f"RHEL 8 dev builds {stamp}: static musl + dynamic glibc (AlmaLinux 8). See docs/rhel8.md.",
+                  "prerelease": True}).encode())
+          upload = rel["upload_url"].split("{")[0]
+          for name in [f"deskdive-{stamp}-x86_64-glibc.tar.gz", f"deskdive-{stamp}-x86_64-glibc.tar.gz.sha256"]:
+              for asset in rel.get("assets", []):
+                  if asset["name"] == name:
+                      req("DELETE", f"{api}/repos/{repo}/releases/assets/{asset['id']}")
+              with open(name, "rb") as fh:
+                  req("POST", f"{upload}?name={name}", fh.read(), "application/octet-stream")
+              print("uploaded", name)
+          PYEOF
