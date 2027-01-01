@@ -155,7 +155,7 @@ jobs:
         run: |
           set -euo pipefail
           dnf install -y --setopt=install_weak_deps=False \
-            gcc gcc-c++ make cmake perl nasm pkgconfig \
+            gcc gcc-c++ make cmake perl pkgconfig \
             openssl-devel file binutils git curl tar gzip python3 tzdata
           gcc --version | head -n1
           ldd --version | head -n1
