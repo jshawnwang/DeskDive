@@ -47,7 +47,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends musl-tools file binutils
-          musl-gcc --version | head -n1
+          musl-gcc --version
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -157,8 +157,8 @@ jobs:
           dnf install -y --setopt=install_weak_deps=False \
             gcc gcc-c++ make cmake perl pkgconfig \
             openssl-devel file binutils git curl tar gzip python3 tzdata
-          gcc --version | head -n1
-          ldd --version | head -n1
+          gcc --version
+          ldd --version
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
