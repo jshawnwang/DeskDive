@@ -90,3 +90,20 @@ pinned_desktop = 3        # 0-based EWMH index; workspace 4 is index 3
 
 UNVERIFIED: real MATE/Marco switching, overlay warning text (warning is
 log + delay in this slice), and multi-monitor workspace behaviour.
+
+## Dynamic glibc build (beside musl)
+
+CI also builds a dynamic binary in an AlmaLinux 8 container
+(`deskdive-<stamp>-x86_64-glibc.tar.gz`, same default features, no
+Wayland), published beside the static musl build on `dev-rhel8`.
+The dynamic build links the system glibc (max GLIBC symbol ≤ 2.28,
+asserted in CI) and can use system NSS — LDAP/SSSD accounts and
+internal hostname resolution go through the system libraries, unlike
+the static musl build. It needs the runtime libraries shown by `ldd`
+present on the target machine; the musl build needs none.
+
+Comparison (binary/tarball size, `ldd`, idle RSS/CPU) is measured per
+build in CI logs and PR evidence, not hard-coded here.
+
+UNVERIFIED: runtime libraries present on a real RHEL 8 machine, and
+LDAP/SSSD home lookup through system NSS on the dynamic build.
