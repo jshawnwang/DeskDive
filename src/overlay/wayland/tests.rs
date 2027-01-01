@@ -645,6 +645,7 @@ fn pill_only_update<'a>(
         panel_dirty: false,
         pill_input: None,
         panel_input: None,
+        mark_input: false,
     }
 }
 
