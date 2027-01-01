@@ -869,11 +869,12 @@ fn parse(name: &str, args: &Value) -> Result<Update, ModelError> {
             let changes = shapes
                 .iter()
                 .enumerate()
-                .map(|(i, shape)| overlay_shape(shape, i))
+                .map(|(i, shape)| overlay_shape(shape, i).map(Into::into))
                 .collect::<Result<Vec<_>, _>>()?;
             return Ok(Update::SceneDelta {
                 base_revision: 0,
                 changes,
+                clear_ids: vec![],
             });
         }
         "semantic_action" => {
@@ -1220,14 +1221,18 @@ mod tests {
             .unwrap(),
             Update::SceneDelta {
                 base_revision: 0,
-                changes: vec![OverlayShape::Box {
-                    bounds: Rect {
-                        x: -5,
-                        y: 0,
-                        width: 8,
-                        height: 1,
-                    },
-                }],
+                changes: vec![
+                    OverlayShape::Box {
+                        bounds: Rect {
+                            x: -5,
+                            y: 0,
+                            width: 8,
+                            height: 1,
+                        },
+                    }
+                    .into()
+                ],
+                clear_ids: vec![],
             }
         );
 
