@@ -129,23 +129,6 @@ jobs:
             deskdive-${{ steps.stamp.outputs.stamp }}-x86_64-musl.tar.gz
             deskdive-${{ steps.stamp.outputs.stamp }}-x86_64-musl.tar.gz.sha256
 
-      - name: Publish dev-rhel8 prerelease (main only)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          STAMP: ${{ steps.stamp.outputs.stamp }}
-        run: |
-          set -euo pipefail
-          ARCHIVE="deskdive-${STAMP}-x86_64-musl.tar.gz"
-          NOTES="Static musl build ${STAMP} (x86_64-unknown-linux-musl, default tray, no Wayland). Runs on RHEL 8; see docs/rhel8.md. Rolling dev prerelease, replaced on each main build."
-          if gh release view dev-rhel8 >/dev/null 2>&1; then
-            gh release upload dev-rhel8 "$ARCHIVE" "${ARCHIVE}.sha256" --clobber
-            gh release edit dev-rhel8 --title "dev-rhel8 ${STAMP}" --notes "$NOTES" --prerelease
-          else
-            gh release create dev-rhel8 "$ARCHIVE" "${ARCHIVE}.sha256" \
-              --title "dev-rhel8 ${STAMP}" --notes "$NOTES" --prerelease
-          fi
-
   glibc:
     name: Build x86_64-unknown-linux-gnu (AlmaLinux 8, glibc 2.28)
     runs-on: ubuntu-24.04
@@ -245,41 +228,31 @@ jobs:
             deskdive-${{ steps.stamp.outputs.stamp }}-x86_64-glibc.tar.gz
             deskdive-${{ steps.stamp.outputs.stamp }}-x86_64-glibc.tar.gz.sha256
 
-      - name: Publish beside musl on dev-rhel8 (main only)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+  publish:
+    name: Publish dev-rhel8 (musl + glibc, serialized)
+    needs: [musl, glibc]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@fa0a91b85d4f4040cd9e1b5f0f67525a7e8be0a3 # v4
+        with:
+          pattern: deskdive-*-x86_64-*
+          merge-multiple: true
+
+      - name: Upload both builds, title = newest stamp
         env:
           GH_TOKEN: ${{ github.token }}
-          STAMP: ${{ steps.stamp.outputs.stamp }}
         run: |
           set -euo pipefail
-          python3 - <<'PYEOF'
-          import json, os, urllib.request
-          stamp = os.environ["STAMP"]
-          token = os.environ["GH_TOKEN"]
-          repo = os.environ["GITHUB_REPOSITORY"]
-          api = "https://api.github.com"
-          def req(method, url, data=None, ctype="application/json"):
-              r = urllib.request.Request(url, method=method, data=data)
-              r.add_header("Authorization", f"Bearer {token}")
-              r.add_header("Accept", "application/vnd.github+json")
-              r.add_header("Content-Type", ctype)
-              with urllib.request.urlopen(r) as resp:
-                  return json.load(resp)
-          try:
-              rel = req("GET", f"{api}/repos/{repo}/releases/tags/dev-rhel8")
-          except urllib.error.HTTPError as e:
-              if e.code != 404:
-                  raise
-              rel = req("POST", f"{api}/repos/{repo}/releases", json.dumps({
-                  "tag_name": "dev-rhel8", "name": f"dev-rhel8 {stamp}",
-                  "body": f"RHEL 8 dev builds {stamp}: static musl + dynamic glibc (AlmaLinux 8). See docs/rhel8.md.",
-                  "prerelease": True}).encode())
-          upload = rel["upload_url"].split("{")[0]
-          for name in [f"deskdive-{stamp}-x86_64-glibc.tar.gz", f"deskdive-{stamp}-x86_64-glibc.tar.gz.sha256"]:
-              for asset in rel.get("assets", []):
-                  if asset["name"] == name:
-                      req("DELETE", f"{api}/repos/{repo}/releases/assets/{asset['id']}")
-              with open(name, "rb") as fh:
-                  req("POST", f"{upload}?name={name}", fh.read(), "application/octet-stream")
-              print("uploaded", name)
-          PYEOF
+          ls -lh deskdive-*.tar.gz deskdive-*.tar.gz.sha256
+          STAMP="$(ls deskdive-*.tar.gz | sed -E 's/^deskdive-(.*)-x86_64-(musl|glibc)\.tar\.gz$/\1/' | sort | tail -n1)"
+          test -n "$STAMP"
+          echo "Newest stamp: ${STAMP}"
+          NOTES="RHEL 8 dev builds, newest ${STAMP}: static musl + dynamic glibc (AlmaLinux 8, max GLIBC 2.28), default tray, no Wayland. See docs/rhel8.md. Rolling dev prerelease."
+          if gh release view dev-rhel8 >/dev/null 2>&1; then
+            gh release upload dev-rhel8 deskdive-*.tar.gz deskdive-*.tar.gz.sha256 --clobber
+            gh release edit dev-rhel8 --title "dev-rhel8 ${STAMP}" --notes "$NOTES" --prerelease
+          else
+            gh release create dev-rhel8 deskdive-*.tar.gz deskdive-*.tar.gz.sha256 \
+              --title "dev-rhel8 ${STAMP}" --notes "$NOTES" --prerelease
+          fi
