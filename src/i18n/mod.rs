@@ -170,6 +170,7 @@ msg_keys! {
     PanelSkinDefault,
     PanelQuit,
     BtnReplay,
+    PanelMarkRegion,
     ReplayHint,
     ModeDryRun,
     ModeStdDesc,
