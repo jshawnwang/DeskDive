@@ -622,6 +622,7 @@ mod tests {
                 observation: viewport.source,
                 coordinates: CoordinateSpace::SourceNormalized,
                 changes: vec![],
+                clear_ids: vec![],
             },
         };
         let outcome = external.request(annotation.clone()).await.unwrap();
