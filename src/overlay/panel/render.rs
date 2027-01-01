@@ -304,7 +304,7 @@ impl Sheet<'_> {
 
     fn divider(&mut self) {
         // Reuse 12 LU of padding per group for the 36 LU recording row.
-        // Keep every hit at full height and the nominal sheet at 336 × 424.
+        // Keep every hit at full height and the nominal sheet at 336 × 460.
         self.add([24., self.y + 2., self.right - 32., 1.], Content::Divider);
         self.y += 4.;
     }
@@ -443,6 +443,13 @@ impl Sheet<'_> {
         };
         let reason = replay.is_none().then(|| l.text(reason));
         self.row(l.text(MsgKey::BtnReplay), reason, replay, false, None);
+        self.row(
+            l.text(MsgKey::PanelMarkRegion),
+            None,
+            Some(Action(PanelAction::MarkRegion)),
+            false,
+            None,
+        );
         self.row(
             l.text(MsgKey::RecRow),
             Some(&model.recording.ui_status(|key| l.text(key))),

@@ -18,6 +18,7 @@ pub enum PanelAction {
     Resume,
     Stop,
     ToggleMute,
+    MarkRegion,
     ResetSession,
     SelectSkin(SkinId),
     SetLocale(Locale),
