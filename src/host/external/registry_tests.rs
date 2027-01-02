@@ -226,6 +226,7 @@ fn shell_finish_is_idempotent_and_closes_every_mutation_path() {
             annotation: AnnotationRequest {
                 observation: observation(),
                 changes: vec![],
+                clear_ids: vec![],
                 coordinates: Default::default(),
             },
         },
@@ -535,6 +536,7 @@ fn legacy_actions_and_annotations_never_consume_or_retire_public_ids() {
         Update::SceneDelta {
             base_revision: 0,
             changes: vec![],
+            clear_ids: vec![],
         },
     ] {
         let ExternalRoute::Reserved {
@@ -603,6 +605,7 @@ fn legacy_submit_keeps_the_action_and_annotation_contracts() {
         Update::SceneDelta {
             base_revision: 0,
             changes: vec![],
+            clear_ids: vec![],
         },
     );
     let R::LegacySubmit { options, .. } = &mut invalid else {
@@ -624,6 +627,7 @@ fn legacy_submit_keeps_the_action_and_annotation_contracts() {
             Update::SceneDelta {
                 base_revision: 0,
                 changes: vec![],
+                clear_ids: vec![],
             },
         ),
         now,

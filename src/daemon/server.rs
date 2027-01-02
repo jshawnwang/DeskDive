@@ -1085,6 +1085,10 @@ impl DaemonServer {
                 self.0.overlay.toggle_quick_panel();
                 return IpcResponse::Accepted;
             }
+            MarkRegion => {
+                self.0.overlay.begin_mark_back();
+                return IpcResponse::Accepted;
+            }
             Pause => return self.request(IpcRequest::Pause).await,
             Resume => return self.request(IpcRequest::Resume).await,
             Stop => return self.request(IpcRequest::Stop).await,

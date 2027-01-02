@@ -1756,6 +1756,7 @@ fn guide_layer(lifecycle: AnnotationLifecycle) -> AnnotationLayer {
                 radius_px: 8.,
             },
         ],
+        meta: vec![],
         lifecycle,
     }
 }

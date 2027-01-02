@@ -13,7 +13,6 @@ use crate::{
         CoordinateSpace, NormPoint, ObservationRef, ObservationViewport, Rect, SemanticSnapshot,
         ViewRegion,
     },
-    overlay::OverlayShape,
     session_events::SessionEvent,
     surface::{GestureSet, SurfaceKind, frame::FrameFormats},
 };
@@ -240,7 +239,9 @@ pub struct AnnotationRequest {
     pub observation: ObservationRef,
     #[serde(default)]
     pub coordinates: CoordinateSpace,
-    pub changes: Vec<OverlayShape>,
+    pub changes: Vec<crate::control::AnnotatedShape>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clear_ids: Vec<String>,
 }
 
 fn include_image_default() -> bool {

@@ -304,7 +304,7 @@ impl Sheet<'_> {
 
     fn divider(&mut self) {
         // Reuse 12 LU of padding per group for the 36 LU recording row.
-        // Keep every hit at full height and the nominal sheet at 336 × 424.
+        // Keep every hit at full height and the nominal sheet at 336 × 460.
         self.add([24., self.y + 2., self.right - 32., 1.], Content::Divider);
         self.y += 4.;
     }
@@ -491,6 +491,13 @@ impl Sheet<'_> {
             l.text(MsgKey::PanelResetSession),
             None,
             Some(Action(PanelAction::ResetSession)),
+            false,
+            None,
+        );
+        self.row(
+            l.text(MsgKey::PanelMarkRegion),
+            None,
+            Some(Action(PanelAction::MarkRegion)),
             false,
             None,
         );

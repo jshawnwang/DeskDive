@@ -80,6 +80,9 @@ pub(super) enum UiInput {
     PanelDrag(i32, i32, bool),
     PanelScroll(i32),
     TogglePanel,
+    MarkPress(i32, i32),
+    MarkMotion(i32, i32),
+    MarkRelease(i32, i32),
     Text(String),
     Preedit(ImeEdit),
     CommitText(ImeEdit),
@@ -132,6 +135,7 @@ enum Command {
     Wake,
     SkinReady,
     TogglePanel,
+    BeginMarkBack,
     Locale(Locale),
     Skin(SkinId),
     Anchor(HudAnchor),
@@ -469,6 +473,10 @@ impl Overlay for NativeOverlay {
         self.notify(Command::TogglePanel);
     }
 
+    fn begin_mark_back(&self) {
+        self.notify(Command::BeginMarkBack);
+    }
+
     fn present(&self, scene: Scene) -> BoxFuture<'_, ResultOf<()>> {
         self.request(Command::Present(scene, None))
     }
@@ -583,6 +591,8 @@ struct Hud<S> {
     // Explicit tap commands outlive ordinary Owner status refreshes.
     tap: Option<FrameTapState>,
     cleared: Option<Arc<AnnotationLayer>>,
+    /// Armed mark-back drag: outer Some = capturing, inner = drag start.
+    mark: Option<Option<(i32, i32)>>,
     topology: u64,
     topology_stale: bool,
     animation: Animation,
@@ -661,6 +671,7 @@ impl<S: Surfaces> Hud<S> {
             pointing_source: None,
             tap: None,
             cleared: None,
+            mark: None,
             topology: 0,
             topology_stale: false,
             animation: Animation::default(),
@@ -854,6 +865,15 @@ impl<S: Surfaces> Hud<S> {
                     self.redraw_chrome()?;
                 }
                 Ok(())
+            }
+            Command::BeginMarkBack => {
+                if self.scene.is_none() {
+                    self.present_ready()?;
+                }
+                self.chrome.close();
+                self.mark = Some(None);
+                let scene = self.scene.clone().unwrap();
+                self.present(scene, false)
             }
             Command::Locale(v) => {
                 if self.options.locale == v {
@@ -1681,9 +1701,13 @@ impl<S: Surfaces> Hud<S> {
         let panel_dirty = self.last_panel_gen != Some(self.chrome.panel_gen);
         if full || repaint || panel_dirty || !damage.is_empty() {
             let visible = canvas.has_ink()
+                || self.mark.is_some()
                 || (!self.replay_visible
                     && Renderer::has_annotations(scene, &self.canvas_presentation));
-            let (upload, damage) = if !full && damage.is_empty() {
+            // An armed mark-back drag needs the full canvas raster even
+            // with no ink, so the X11 canvas window spans the workspace
+            // and can capture the drag.
+            let (upload, damage) = if !full && damage.is_empty() && self.mark.is_none() {
                 (None, Some(damage.as_slice()))
             } else if visible {
                 (Some(canvas.image()), (!full).then_some(damage.as_slice()))
@@ -1752,6 +1776,7 @@ impl<S: Surfaces> Hud<S> {
                     face,
                     pill_input,
                     panel_input,
+                    mark_input: self.mark.is_some(),
                 },
                 passive,
             ) {
@@ -2080,6 +2105,28 @@ impl<S: Surfaces> Hud<S> {
                         self.shared.actions.send(PanelAction::SetHudAnchor(anchor));
                         repaint = true;
                     }
+                }
+                UiInput::MarkPress(x, y) if self.mark.is_some() => {
+                    self.mark = Some(Some((x, y)));
+                }
+                UiInput::MarkMotion(_, _) if self.mark.is_some() => {}
+                UiInput::MarkRelease(x, y) if self.mark.is_some() => {
+                    if let Some(Some((sx, sy))) = self.mark.take() {
+                        let region = Rect {
+                            x: sx.min(x),
+                            y: sy.min(y),
+                            width: sx.abs_diff(x).max(1),
+                            height: sy.abs_diff(y).max(1),
+                        };
+                        self.emit(OverlayEvent::MarkBack { region })?;
+                        repaint = true;
+                    } else {
+                        self.mark = None;
+                    }
+                }
+                UiInput::Escape if self.mark.is_some() => {
+                    self.mark = None;
+                    repaint = true;
                 }
                 UiInput::Escape if self.chrome.open || self.chrome.dragging() => {
                     self.chrome.cancel_drag();

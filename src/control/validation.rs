@@ -127,10 +127,35 @@ impl ControlValidation {
                     "expected_effect must describe the expected change",
                 )
             }
-            Update::SceneDelta { changes, .. } => {
+            Update::SceneDelta {
+                changes, clear_ids, ..
+            } => {
                 require(changes.len() <= 16, "Expected at most 16 shapes")?;
-                changes.iter().enumerate().try_for_each(|(i, shape)| {
-                    Self::shape(shape).map_err(|error| match error {
+                require(clear_ids.len() <= 16, "Expected at most 16 clear_ids")?;
+                for id in clear_ids {
+                    require(
+                        !id.trim().is_empty() && id.len() <= 128,
+                        "clear_ids must be nonblank ids",
+                    )?;
+                }
+                let mut seen = std::collections::HashSet::new();
+                for change in changes {
+                    if let Some(id) = &change.id {
+                        require(
+                            !id.trim().is_empty() && id.len() <= 128,
+                            "shape id must be nonblank",
+                        )?;
+                        require(seen.insert(id), "shape ids must be unique")?;
+                    }
+                    require(
+                        change
+                            .ttl_ms
+                            .is_none_or(|ttl| (1..=3_600_000).contains(&ttl)),
+                        "ttl_ms must be between 1 and 3600000",
+                    )?;
+                }
+                changes.iter().enumerate().try_for_each(|(i, change)| {
+                    Self::shape(&change.shape).map_err(|error| match error {
                         ControlError::InvalidRequest(reason) => {
                             ControlError::InvalidRequest(format!("shapes[{i}].{reason}"))
                         }

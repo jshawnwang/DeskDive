@@ -454,6 +454,7 @@ pub(super) struct Owner {
     audio: Option<Arc<dyn AudioBackend>>,
     models: ModelBundle,
     annotations: Option<Arc<AnnotationLayer>>,
+    next_shape_id: u64,
     last_escape: Option<InputEvent>,
     motion: intervention::MotionWindow,
     passive: Option<Sampling>,
@@ -819,6 +820,7 @@ impl Owner {
             audio,
             models,
             annotations: None,
+            next_shape_id: 0,
             last_escape: None,
             motion: Default::default(),
             passive: None,
@@ -965,6 +967,11 @@ impl Owner {
             let expiry = self.remote.registry.next_expiry(REGISTRATION_TIMEOUT);
             let history_expiry = self.visual_history.expire();
             let hint_deadline = self.remote.hint.as_ref().map(|(_, until, _)| *until);
+            let annotation_deadline = self
+                .annotations
+                .as_ref()
+                .and_then(|layer| layer.next_expiry())
+                .filter(|_| self.job.is_none());
             let can_request = self.job.is_none() && self.shortcut_check.is_none();
             let can_sample = self.dialogue.is_some()
                 && self.authority.is_active()
@@ -1125,6 +1132,9 @@ impl Owner {
                     self.retire_pointing();
                     let _ = self.paint_pointing().await;
                 }
+                _ = async { tokio::time::sleep_until(annotation_deadline.unwrap()).await }, if annotation_deadline.is_some() => {
+                    self.expire_annotations().await;
+                }
                 Some(event) = hud.next() => match event {
                     Ok(event) => self.overlay_event(event, &mut inputs).await,
                     Err(_) => { let _ = self.interrupt(Terminated).await; }
@@ -1241,7 +1251,7 @@ impl Owner {
                             (Some(marker), Completion::Submitted(reply, None, Ok(receipt))) => {
                                 // Motor-generated annotations did not pass through submit.
                                 match ControlValidation::shape(&marker) {
-                                    Ok(()) => self.annotate(reply, vec![marker], Some(receipt)),
+                                    Ok(()) => self.annotate(reply, vec![marker.into()], vec![], Some(receipt)),
                                     Err(error) => self.finish_step(reply, Err(error)),
                                 }
                             }
@@ -1644,6 +1654,34 @@ impl Owner {
                 }
             }
             OverlayEvent::ConfirmClicked(_) | OverlayEvent::CancelClicked(_) => {}
+            OverlayEvent::MarkBack { region } => {
+                // Deliver to the client that owns the annotations, else
+                // the current HUD command destination. Payload carries
+                // coordinates plus the observation marked against.
+                let layer = self.annotations.clone();
+                let mark = crate::overlay::MarkBack {
+                    region,
+                    observation_id: layer
+                        .as_ref()
+                        .and_then(|layer| layer.source_observation)
+                        .map(|source| source.observation_id.get())
+                        .or(self.status.observation_id),
+                    source_bounds: layer.as_ref().map(|layer| layer.source_bounds),
+                };
+                let destination = match layer.as_ref().map(|layer| layer.owner) {
+                    Some(AnnotationOwner::Client(client)) => {
+                        crate::host::CommandDestination::External(client)
+                    }
+                    _ => self.remote.edit_destination,
+                };
+                if let Err(error) = self
+                    .remote
+                    .registry
+                    .handoff(destination, mark.command_payload())
+                {
+                    self.report_error(error);
+                }
+            }
             OverlayEvent::SubmitCommand(text) => {
                 // Only an explicit commit from the local editor can resume editing.
                 if self.status.state == Editing {
@@ -1700,6 +1738,10 @@ impl Owner {
         match action {
             TogglePanel => {
                 self.overlay.toggle_quick_panel();
+                return;
+            }
+            MarkRegion => {
+                self.overlay.begin_mark_back();
                 return;
             }
             Pause => {
@@ -2901,8 +2943,8 @@ impl Owner {
             self.motion.clear();
             self.input_window = Default::default();
         }
-        if let Some(changes) = canvas::changes(&update) {
-            self.annotate(reply, changes, None);
+        if let Some((changes, clear_ids)) = canvas::changes(&update) {
+            self.annotate(reply, changes, clear_ids, None);
             return;
         }
         if !matches!(update, Update::Begin(_) | Update::Delta(_)) {
@@ -3162,7 +3204,8 @@ impl Owner {
     fn annotate(
         &mut self,
         reply: Destination,
-        changes: Vec<OverlayShape>,
+        changes: Vec<AnnotatedShape>,
+        clear_ids: Vec<String>,
         receipt: Option<ResultMsg>,
     ) {
         let owner = self
@@ -3174,10 +3217,64 @@ impl Owner {
                 AnnotationOwner::Client(m.client)
             });
         let mut scene = self.scene();
-        if self.annotations.as_ref().is_some_and(|layer| {
-            layer.owner != owner || layer.topology_revision != Some(self.topology)
-        }) {
-            scene.shapes.clear();
+        // Retained shapes and their identity/expiry, unless ownership or
+        // topology moved on. Expired shapes never survive a new delta.
+        let mut meta: Vec<ShapeMeta> = Vec::new();
+        if let Some(layer) = &self.annotations {
+            if layer.owner == owner && layer.topology_revision == Some(self.topology) {
+                meta = layer.meta.clone();
+            } else {
+                scene.shapes.clear();
+            }
+        }
+        if meta.len() != scene.shapes.len() {
+            meta.truncate(scene.shapes.len());
+            while meta.len() < scene.shapes.len() {
+                self.next_shape_id += 1;
+                meta.push(ShapeMeta {
+                    id: format!("shape-{}", self.next_shape_id),
+                    expires_at: None,
+                });
+            }
+        }
+        let now = Instant::now();
+        let mut retained = AnnotationLayer {
+            owner,
+            source_observation: None,
+            source_bounds: scene.bounds,
+            topology_revision: Some(self.topology),
+            shapes: std::mem::take(&mut scene.shapes),
+            meta,
+            lifecycle: AnnotationLifecycle::UntilCleared,
+        };
+        retained.prune_expired(now);
+        if changes.is_empty() && clear_ids.is_empty() {
+            // Legacy clear-all.
+            retained.shapes.clear();
+            retained.meta.clear();
+        } else {
+            retained.clear_ids(&clear_ids);
+            // Re-annotating an existing id replaces that shape.
+            let replace: Vec<String> = changes
+                .iter()
+                .filter_map(|change| change.id.clone())
+                .collect();
+            retained.clear_ids(&replace);
+        }
+        scene.shapes = retained.shapes;
+        let mut meta = retained.meta;
+        let mut new_meta = Vec::with_capacity(changes.len());
+        let mut shapes = Vec::with_capacity(changes.len());
+        for change in changes {
+            let id = match change.id {
+                Some(id) => id,
+                None => {
+                    self.next_shape_id += 1;
+                    format!("shape-{}", self.next_shape_id)
+                }
+            };
+            new_meta.push(ShapeMeta::new(id, change.ttl_ms, now));
+            shapes.push(change.shape);
         }
         let mut context = self.hud_context();
         scene.revision += 1;
@@ -3185,10 +3282,9 @@ impl Owner {
         self.active_command = reply.active_tool();
         self.job = Some(Box::pin(async move {
             let result = async {
-                if changes.is_empty() {
-                    scene.shapes.clear();
-                } else {
-                    canvas::append(&mut scene, changes, &work.before().await?)?;
+                if !shapes.is_empty() {
+                    canvas::append(&mut scene, shapes, &work.before().await?)?;
+                    meta.extend(new_meta);
                 }
                 let layer = (!scene.shapes.is_empty()).then(|| {
                     Arc::new(AnnotationLayer {
@@ -3202,6 +3298,7 @@ impl Owner {
                         source_bounds: scene.bounds,
                         topology_revision: Some(work.topology),
                         shapes: scene.shapes.clone(),
+                        meta,
                         lifecycle: AnnotationLifecycle::UntilCleared,
                     })
                 });
@@ -3212,5 +3309,19 @@ impl Owner {
             .await;
             (work, Completion::Annotated(reply, result, receipt))
         }));
+    }
+
+    /// Drop TTL-expired shapes and repaint without them.
+    async fn expire_annotations(&mut self) {
+        let Some(layer) = &self.annotations else {
+            return;
+        };
+        let mut layer = (**layer).clone();
+        if !layer.prune_expired(Instant::now()) {
+            return;
+        }
+        self.annotations = (!layer.shapes.is_empty()).then(|| Arc::new(layer));
+        self.status.scene_revision += 1;
+        let _ = self.present().await;
     }
 }

@@ -20,8 +20,8 @@ use tokio::time::{Duration, Instant, sleep, timeout};
 
 use crate::{
     control::{
-        self, Action, ControlError, ControlHandle, ControlStatus, Envelope, HoldSpec, SessionEvent,
-        SessionState, StepRef, Update,
+        self, Action, AnnotatedShape, ControlError, ControlHandle, ControlStatus, Envelope,
+        HoldSpec, SessionEvent, SessionState, StepRef, Update,
     },
     daemon::{DaemonIpc, GrantOwner},
     desktop::{
@@ -1226,12 +1226,14 @@ fn tool_schemas() -> Value {
         json!({"type":"object","required":["from","to"],"properties":{"from":point,"to":point}});
     let label =
         json!({"type":"object","required":["at","text"],"properties":{"at":point,"text":text}});
-    let shape = json!({"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,"properties":{
+    let shape = json!({"type":"object","minProperties":1,"maxProperties":3,"additionalProperties":false,"properties":{
         "circle":circle,
         "box":box_shape,
         "normalized_rect":{"type":"object","required":["top_left","bottom_right"],"properties":{"top_left":point,"bottom_right":point},"additionalProperties":false},
         "arrow":arrow,
-        "label":label
+        "label":label,
+        "id":{"type":"string","minLength":1,"maxLength":128,"description":"Shape identity for clear_ids. Assigned and returned in shape_ids when omitted. Reusing an id replaces that shape."},
+        "ttl_ms":{"type":"integer","minimum":1,"maximum":3600000,"description":"Lifetime in milliseconds; the shape disappears on its own when it passes. Omit to keep until cleared."}
     }});
     let action = json!({
         "type":"object",
@@ -1327,8 +1329,8 @@ fn tool_schemas() -> Value {
                 "post_action":{"type":"string","enum":["automatic","client_managed"],"default":"automatic","description":"For point moves, clicks and scrolls, client_managed skips optional verification. Configured boundaries still apply."},
                 "return_observation":{"type":"boolean","default":false,"description":"Return a fresh final JPEG for move, click, scroll, drag, text, key or an actuating block or workflow. A missing image does not undo the action."}
             },"additionalProperties":false}},
-        {"name":"overlay_annotate","description":"Append shapes on the captured desktop, including in Guide. An empty list clears the canvas.","inputSchema":{
-            "type":"object","properties":{"envelope":envelope,"base_revision":number,"request_id":id,"shapes":{"type":"array","items":shape}},"required":["shapes"],"additionalProperties":false}},
+        {"name":"overlay_annotate","description":"Append shapes on the captured desktop, including in Guide. Each shape may carry id and ttl_ms; the result returns shape_ids. clear_ids removes single shapes by id. An empty shapes list with no clear_ids clears the canvas. A human mark-back region arrives as a session_status take_command payload {type:mark_back,region,observation_id}.","inputSchema":{
+            "type":"object","properties":{"envelope":envelope,"base_revision":number,"request_id":id,"shapes":{"type":"array","items":shape},"clear_ids":{"type":"array","items":{"type":"string","minLength":1,"maxLength":128},"maxItems":16}},"required":["shapes"],"additionalProperties":false}},
         {"name":"session_status","description":"Read session state, look up a result, or take a HUD command addressed to this client.","inputSchema":{
             "type":"object","dependentRequired":{"wait_ms":["get_result"]},"properties":{
                 "get_result":id,
@@ -1476,7 +1478,38 @@ struct Annotate {
     envelope: Option<Envelope>,
     base_revision: Option<u64>,
     request_id: Option<RequestId>,
-    shapes: Vec<AnnotationShape>,
+    shapes: Vec<Value>,
+    #[serde(default)]
+    clear_ids: Vec<String>,
+}
+
+/// Split one wire shape into geometry plus its `id` / `ttl_ms` siblings.
+/// Exactly one geometry key must remain.
+fn split_shape(value: Value) -> Result<(Option<String>, Option<u64>, AnnotationShape), Value> {
+    let Value::Object(mut fields) = value else {
+        return Err(error(-32602, "each shape must be an object"));
+    };
+    let id = match fields.remove("id") {
+        None => None,
+        Some(Value::String(id)) if !id.trim().is_empty() && id.len() <= 128 => Some(id),
+        Some(_) => return Err(error(-32602, "shape id must be a nonblank string")),
+    };
+    let ttl_ms = match fields.remove("ttl_ms") {
+        None => None,
+        Some(value) => match value.as_u64() {
+            Some(ttl) if (1..=3_600_000).contains(&ttl) => Some(ttl),
+            _ => return Err(error(-32602, "ttl_ms must be between 1 and 3600000")),
+        },
+    };
+    if fields.len() != 1 {
+        return Err(error(
+            -32602,
+            "each shape needs exactly one of circle, box, normalized_rect, arrow, label",
+        ));
+    }
+    let shape: AnnotationShape = serde_json::from_value(Value::Object(fields))
+        .map_err(|err| error(-32602, err.to_string()))?;
+    Ok((id, ttl_ms, shape))
 }
 
 #[derive(Deserialize)]
@@ -2452,49 +2485,66 @@ impl Dispatcher<'_> {
                 .as_ref()
                 .map_or(status.scene_revision, |h| h.scene_revision)
         });
+        let mut shape_ids = Vec::with_capacity(annotation.shapes.len());
+        let mut changes = Vec::with_capacity(annotation.shapes.len());
+        for value in annotation.shapes {
+            let (id, ttl_ms, shape) = split_shape(value)?;
+            let geometry = match shape {
+                AnnotationShape::Absolute(shape) => shape,
+                AnnotationShape::Rectangle { normalized_rect } => {
+                    let views = session.views.lock().unwrap();
+                    let source = views
+                        .last
+                        .as_ref()
+                        .filter(|v| {
+                            annotation
+                                .envelope
+                                .as_ref()
+                                .and_then(|e| e.observation_id)
+                                .is_none_or(|id| id == v.id)
+                        })
+                        .ok_or_else(|| error(-32602, "stale_context"))?;
+                    normalized_rect
+                        .resolve(source.bounds)
+                        .map_err(|_| error(-32602, "invalid_request"))?
+                }
+            };
+            // Assign identity here so the result can name every shape the
+            // client may later clear by id.
+            let id = id.unwrap_or_else(|| format!("shape-{}", uuid::Uuid::new_v4().simple()));
+            shape_ids.push(id.clone());
+            changes.push(AnnotatedShape {
+                id: Some(id),
+                ttl_ms,
+                shape: geometry,
+            });
+        }
+        let clear_ids = annotation.clear_ids.clone();
         let update = Update::SceneDelta {
             base_revision,
-            changes: annotation
-                .shapes
-                .into_iter()
-                .map(|shape| match shape {
-                    AnnotationShape::Absolute(shape) => Ok(shape),
-                    AnnotationShape::Rectangle { normalized_rect } => {
-                        let views = session.views.lock().unwrap();
-                        let source = views
-                            .last
-                            .as_ref()
-                            .filter(|v| {
-                                annotation
-                                    .envelope
-                                    .as_ref()
-                                    .and_then(|e| e.observation_id)
-                                    .is_none_or(|id| id == v.id)
-                            })
-                            .ok_or_else(|| error(-32602, "stale_context"))?;
-                        normalized_rect
-                            .resolve(source.bounds)
-                            .map_err(|_| error(-32602, "invalid_request"))
-                    }
-                })
-                .collect::<Result<_, _>>()?,
+            changes,
+            clear_ids: clear_ids.clone(),
         };
         control::ControlValidation::update(&update).map_err(control_error)?;
-        if let Some(request_id) = annotation.request_id {
+        let mut outbound = if let Some(request_id) = annotation.request_id {
             if base_revision != status.scene_revision {
                 return Err(error(-32602, "stale_context"));
             }
             let observation = session.source(request_id, annotation.envelope.as_ref(), &status)?;
             let client = session.client().await?;
-            let Update::SceneDelta { changes, .. } = update else {
+            let Update::SceneDelta {
+                changes, clear_ids, ..
+            } = update
+            else {
                 unreachable!()
             };
             let annotation = AnnotationRequest {
                 observation,
                 coordinates: CoordinateSpace::SourceNormalized,
                 changes,
+                clear_ids,
             };
-            return session
+            session
                 .result(
                     ExternalRequest::Annotate {
                         client,
@@ -2505,15 +2555,38 @@ impl Dispatcher<'_> {
                     false,
                     receipt,
                 )
-                .await;
+                .await?
+        } else {
+            // Legacy scene deltas retain Session ownership across MCP connections.
+            // Owner treats them as read-only and never acquires an execution grant.
+            let header = session.submission_header(
+                receipt.require_owned_view,
+                annotation.envelope,
+                &status,
+            )?;
+            session
+                .legacy_submit(header, update, SubmitOptions::default(), receipt)
+                .await?
+        };
+        // Name the shapes this call created and cleared, beside the
+        // existing receipt, in both structured and text content.
+        if outbound.value["isError"] != true
+            && let Some(data) = outbound.value.get_mut("structuredContent")
+            && data.is_object()
+        {
+            data["shape_ids"] = json!(shape_ids);
+            data["cleared_ids"] = json!(clear_ids);
+            let text = data.to_string();
+            if let Some(first) = outbound
+                .value
+                .get_mut("content")
+                .and_then(Value::as_array_mut)
+                .and_then(|items| items.first_mut())
+            {
+                first["text"] = json!(text);
+            }
         }
-        // Legacy scene deltas retain Session ownership across MCP connections.
-        // Owner treats them as read-only and never acquires an execution grant.
-        let header =
-            session.submission_header(receipt.require_owned_view, annotation.envelope, &status)?;
-        session
-            .legacy_submit(header, update, SubmitOptions::default(), receipt)
-            .await
+        Ok(outbound)
     }
 }
 

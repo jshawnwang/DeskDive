@@ -52,6 +52,7 @@ async fn stale_generation_or_scene_is_rejected_without_side_effects() {
             Update::SceneDelta {
                 base_revision: status.scene_revision + 1,
                 changes: vec![],
+                clear_ids: vec![],
             },
         ),
     ] {
@@ -2459,7 +2460,8 @@ async fn locate_is_read_only_and_scene_deltas_append_until_a_clear() {
     };
     let delta = Update::SceneDelta {
         base_revision: first.scene_revision,
-        changes: vec![arrow.clone()],
+        changes: vec![arrow.clone().into()],
+        clear_ids: vec![],
     };
     control
         .submit(envelope(&first), delta.clone())

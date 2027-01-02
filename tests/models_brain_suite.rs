@@ -3060,26 +3060,29 @@ async fn annotate_emits_one_scene_delta_at_the_observation_revision() {
     assert_eq!(envelope.command_id, "draw");
     assert_eq!(envelope.observation_id, Some(42));
     assert_eq!(envelope.scene_revision, 13);
-    let mut changes = vec![
+    let mut changes: Vec<deskdive::control::AnnotatedShape> = vec![
         OverlayShape::Circle {
             center: a,
             radius_px: 0.5,
-        },
-        OverlayShape::Box { bounds },
-        OverlayShape::Arrow { from: a, to: b },
+        }
+        .into(),
+        OverlayShape::Box { bounds }.into(),
+        OverlayShape::Arrow { from: a, to: b }.into(),
     ];
     changes.resize(
         16,
         OverlayShape::Label {
             at: b,
             text: "Here".into(),
-        },
+        }
+        .into(),
     );
     assert_eq!(
         *update,
         Update::SceneDelta {
             base_revision: envelope.scene_revision,
             changes,
+            clear_ids: vec![],
         }
     );
     server.await.unwrap();

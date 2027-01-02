@@ -1104,6 +1104,7 @@ impl Owner {
                             Ok(ExternalAction::Update(Update::SceneDelta {
                                 base_revision: self.status.scene_revision,
                                 changes: a.changes,
+                                clear_ids: a.clear_ids,
                             }))
                         }),
                     ),

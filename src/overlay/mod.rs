@@ -27,7 +27,9 @@ mod win32;
 #[cfg(target_os = "linux")]
 mod x11;
 
-pub use crate::control::{AnnotationLayer, AnnotationLifecycle, AnnotationOwner};
+pub use crate::control::{
+    AnnotatedShape, AnnotationLayer, AnnotationLifecycle, AnnotationOwner, ShapeMeta,
+};
 pub use crate::surface::tap::FrameTapState;
 pub use fake::{FakeOverlay, NoopOverlay};
 pub use layout::{DEFAULT_TOP_OFFSET, PillLayout};
@@ -125,6 +127,7 @@ mod tests {
             source_bounds: bounds,
             topology_revision: Some(5),
             shapes: vec![shape],
+            meta: vec![],
             lifecycle: AnnotationLifecycle::ClearOnHover,
         };
         let cursor = Some((-1, 0));
@@ -402,6 +405,8 @@ struct DrawUpdate<'a> {
     pub face: FaceKind,
     pub pill_input: Option<InputShape>,
     pub panel_input: Option<InputShape>,
+    /// Capture the next canvas drag as a human mark-back region.
+    pub mark_input: bool,
 }
 
 trait Surfaces {
@@ -483,6 +488,7 @@ trait Surfaces {
             update.face,
             update.pill_input,
             update.panel_input,
+            update.mark_input,
         );
         self.draw(
             update.canvas,
@@ -659,6 +665,11 @@ pub trait Overlay: Send + Sync {
         })
     }
     fn toggle_quick_panel(&self) {}
+    /// Arm one human mark-back drag on the annotation canvas. The next
+    /// completed drag arrives as `OverlayEvent::MarkBack`. Surfaces that
+    /// cannot capture the drag leave this a no-op (named UNVERIFIED in
+    /// docs); the event/delivery path is shared.
+    fn begin_mark_back(&self) {}
 
     fn present_hud(
         &self,
@@ -813,6 +824,30 @@ pub struct ReviewActivation {
     pub released_at: Instant,
 }
 
+/// A region the human marked back, in desktop pixels, with the
+/// observation it was marked against. Delivered to the controlling
+/// client as a `take_command` payload:
+/// `{"type":"mark_back","region":{...},"observation_id":...}`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkBack {
+    pub region: Rect,
+    pub observation_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_bounds: Option<Rect>,
+}
+
+impl MarkBack {
+    pub fn command_payload(&self) -> String {
+        serde_json::json!({
+            "type": "mark_back",
+            "region": self.region,
+            "observation_id": self.observation_id,
+            "source_bounds": self.source_bounds,
+        })
+        .to_string()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OverlayEvent {
     StopClicked,
@@ -823,6 +858,10 @@ pub enum OverlayEvent {
     BeginEdit,
     CancelEdit,
     SubmitCommand(String),
+    /// Human finished a mark-back drag; region in desktop pixels.
+    MarkBack {
+        region: Rect,
+    },
     ResumeClicked {
         verified_origin: bool,
     },
